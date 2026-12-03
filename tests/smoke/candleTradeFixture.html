@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<div id="candleTradePanel"><div id="candleTradeHead">Chart trading<button id="candleTradeMin">−</button></div>
+  <div id="candleTradeMarket"></div><div id="candleTradeAccount"></div>
+  <input id="candleTradeStake" value="1.00"><input id="candleTradeDuration" value="1">
+  <select id="candleTradeUnit"><option value="m">Minutes</option></select>
+  <button id="candleTradeRise">Rise</button><button id="candleTradeFall">Fall</button>
+  <select id="candleTradeDirection"><option value="1">Rise</option><option value="-1">Fall</option></select>
+  <button id="candleTradeStart">Start</button><button id="candleTradeStop">Stop</button>
+  <div id="candleTradeStatus">Initializing…</div>
+  <input id="candleTradeContractId"><button id="candleTradeReconcile">Reconcile</button>
+</div>
+<script type="module">
+  const deleted = indexedDB.deleteDatabase('candle-chart-trading-v1');
+  await new Promise((resolve, reject) => {
+    deleted.onsuccess = resolve;
+    deleted.onerror = () => reject(deleted.error);
+    deleted.onblocked = () => reject(new Error('Fixture database is blocked'));
+  });
+  localStorage.setItem('mfx_session_token', 'fixture-session');
+  window.SYMBOL = 'R_10';
+  const account = { connected:true, loggedIn:true, accountId:'VRTC1', currency:'USD', isVirtual:true, connectionGeneration:1 };
+  window.fixture = { requests:[], settled:[], contracts:{} };
+  class Socket extends EventTarget {
+    readyState = 1;
+    send(raw) {
+      const request = JSON.parse(raw);
+      fixture.requests.push(request);
+      queueMicrotask(() => {
+        let type, result;
+        if (request.balance) { type='balance'; result={loginid:'VRTC1',currency:'USD',balance:100}; }
+        else if (request.proposal) {
+          type='proposal'; result={id:'quote',ask_price:request.amount};
+          fixture.proposal = request;
+        } else if (request.time) { type='time'; result=1000; }
+        else if (request.buy) {
+          type='buy';
+          const id=101+Object.keys(fixture.contracts).length;
+          fixture.contracts[id]={ contract_id:id, contract_type:fixture.proposal.contract_type, underlying_symbol:fixture.proposal.underlying_symbol,
+            currency:'USD', buy_price:request.price, transaction_ids:{buy:id+100}, date_start:1001 };
+          result={contract_id:id,transaction_id:id+100,buy_price:request.price};
+        } else if (request.proposal_open_contract) {
+          type='proposal_open_contract';
+          const c=fixture.contracts[request.contract_id], sold=fixture.settled.includes(request.contract_id);
+          result={...c,is_sold:sold?1:0,status:sold?'lost':'open',...(sold?{profit:-1}:{})};
+        }
+        if (type) this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({req_id:request.req_id,msg_type:type,[type]:result})}));
+      });
+    }
+  }
+  const socket = new Socket();
+  let req = 0;
+  window.MFXDerivConnection = { account:()=>account, socket:()=>socket, nextRequestId:()=>++req };
+  window.mfxAuthFetch = async path => ({ok:true,json:async()=>path==='/me/session'
+    ? {logged_in:true,trade_authorized:true} : {data:[{account_id:'VRTC1',account_type:'demo'}]}});
+  await import('../../src/trading/candleTradePanel.js?v=1');
+</script>

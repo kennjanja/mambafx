@@ -41,6 +41,15 @@ switching apps, battery saving, or losing connectivity can suspend trading and
 settlement updates. Keep the page open and check the account and contracts
 after reconnecting.
 
+On Candle Charts, the movable Chart trading panel uses the selected market and
+connected account. Rise/Fall buttons place manual contracts; auto repeats the
+selected direction at a flat stake after each confirmed settlement. Stop blocks
+new purchases but does not sell an open contract. If a purchase response is
+lost, trading stops; identify the exact purchase in Deriv before using Reconcile
+ID. Matching contract details alone do not prove it belongs to this panel.
+If no matching contract can be verified, the panel remains blocked; do not
+clear browser storage to bypass an unresolved purchase.
+
 ---
 
 ## Application Structure

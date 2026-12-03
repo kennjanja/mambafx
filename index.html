@@ -135,6 +135,18 @@ footer{text-align:center;color:var(--muted);font-size:11px;margin-top:22px;line-
 .pagenav button:hover{color:var(--text);border-color:#2a3650}
 .pagenav button.active{background:linear-gradient(180deg,#1a2740,#141d2e);color:var(--accent);border-color:var(--accent)}
 .mobile-nav-toggle{display:none}
+.candle-trade-panel{position:fixed;right:12px;top:80px;z-index:90;width:240px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 24px #0009;color:var(--text);font-size:12px}
+.candle-trade-head{display:flex;align-items:center;justify-content:space-between;padding:8px;cursor:move;touch-action:none;background:#1a2740}
+.candle-trade-head button{cursor:pointer;min-width:36px;min-height:32px}
+.candle-trade-body{padding:8px;display:grid;gap:6px}
+.candle-trade-panel.minimised{width:160px}
+.candle-trade-panel.minimised .candle-trade-body{display:none}
+.candle-trade-body label{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.candle-trade-body input,.candle-trade-body select{min-width:0;width:95px;font:inherit}
+.candle-trade-actions{display:flex;gap:5px}
+.candle-trade-actions button{flex:1;min-height:38px;cursor:pointer}
+.candle-trade-rise{background:#087d4f;color:white}.candle-trade-fall{background:#ad263b;color:white}
+.candle-trade-status{overflow-wrap:anywhere;white-space:pre-wrap}
 .page{display:none}
 .page.active{display:block}
 .module-settings-button{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:8px 12px;color:var(--text);font-family:inherit;font-size:12px;font-weight:600;cursor:pointer}
@@ -941,6 +953,23 @@ table.an-table tbody tr:last-child td{border-bottom:none}
 
   <!-- ============ PAGE 2: CANDLE CHARTS ============ -->
   <div id="page-candles" class="page">
+    <section class="candle-trade-panel" id="candleTradePanel" aria-label="Candle chart trading panel">
+      <div class="candle-trade-head" id="candleTradeHead"><strong>Chart trading</strong><button type="button" id="candleTradeMin" aria-expanded="true" aria-label="Minimize trading panel">−</button></div>
+      <div class="candle-trade-body">
+        <div id="candleTradeMarket">Market: —</div>
+        <div id="candleTradeAccount">Account: not connected</div>
+        <label>Stake <input id="candleTradeStake" type="number" value="1.00" min="0.01" step="0.01"></label>
+        <label>Duration <input id="candleTradeDuration" type="number" value="1" min="1" step="1"></label>
+        <label>Unit <select id="candleTradeUnit"><option value="m" selected>Minutes</option><option value="s">Seconds</option><option value="t">Ticks</option></select></label>
+        <div class="candle-trade-actions"><button type="button" id="candleTradeRise" class="candle-trade-rise">R · Rise</button><button type="button" id="candleTradeFall" class="candle-trade-fall">F · Fall</button></div>
+        <label>Auto direction <select id="candleTradeDirection"><option value="1">Rise</option><option value="-1">Fall</option></select></label>
+        <div class="candle-trade-actions"><button type="button" id="candleTradeStart">Start auto</button><button type="button" id="candleTradeStop">Stop</button></div>
+        <div class="candle-trade-status" id="candleTradeStatus" role="status">Initializing…</div>
+        <label>Uncertain contract ID <input id="candleTradeContractId" inputmode="numeric" placeholder="Deriv ID"></label>
+        <button type="button" id="candleTradeReconcile">Reconcile ID</button>
+        <small>Flat stake. Auto repeats after confirmed settlement. Stop prevents new purchases; it does not sell an open contract. Reconcile only the exact purchase identified in Deriv history; matching details alone do not prove ownership. Browser backgrounding can suspend trading.</small>
+      </div>
+    </section>
     <div class="pa-toolbar">
       <div class="pa-title">📐 Price-action overlays — modified S/R uses multi-timeframe confluence; other overlays are computed per timeframe</div>
       <div class="pa-chips">
@@ -26621,6 +26650,7 @@ function switchMarket(code){
   if (window.SuperMathes) window.SuperMathes.interrupt("Market switched").catch(() => {});
   if (_publicPing){ clearInterval(_publicPing); _publicPing = null; }
   SYMBOL = code;
+  window.dispatchEvent(new CustomEvent("mambafx:marketChanged", { detail: { symbol: code } }));
   $("titleMarket").textContent = MARKETS[code];
   resetState();
   // Recall this market's last 100 ticks if we have them saved
@@ -34615,6 +34645,7 @@ try {
 })();
 </script>
 <script type="module">import * as E from "./src/analysis/all.js?v=9"; import * as TSM from "./src/analysis/tradeSignalMarkers.js?v=1"; window.MFXEngine = E; window.MFXTradeSignalMarkers = TSM; if (typeof CHART_TIMEFRAMES !== "undefined" && typeof drawTfCandles === "function") CHART_TIMEFRAMES.forEach(tf => drawTfCandles(tf.g));</script>
+<script type="module" src="src/trading/candleTradePanel.js?v=1"></script>
 <script type="module" src="src/ldpe/under-over-bot.js?v=2"></script>
 <script type="module" src="src/consec/consecAlert.js?v=1"></script>
 <script type="module" src="src/trading/fiveTickSignalEngine.js"></script>

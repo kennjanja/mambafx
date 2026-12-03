@@ -96,6 +96,41 @@ try {
       "restored floating widgets must remain visible when expanded");
   }
 
+  const chartPanel = await evaluate(`(() => {
+    showPage('candles');
+    const panel=document.getElementById('candleTradePanel'), toggle=document.getElementById('candleTradeMin');
+    const visible=panel.getClientRects().length > 0;
+    toggle.click(); const minimized=panel.classList.contains('minimised');
+    toggle.click(); const restored=!panel.classList.contains('minimised');
+    window.mfxSwitchMarket('R_10');
+    return {visible,minimized,restored,market:document.getElementById('candleTradeMarket').textContent,
+      duration:document.getElementById('candleTradeDuration').value,unit:document.getElementById('candleTradeUnit').value};
+  })()`);
+  assert.ok(chartPanel.visible && chartPanel.minimized && chartPanel.restored);
+  assert.match(chartPanel.market, /R_10/);
+  assert.equal(chartPanel.duration, '1');
+  assert.equal(chartPanel.unit, 'm');
+  let panelReady = false;
+  for (let i = 0; i < 30 && !panelReady; i++) {
+    panelReady = await evaluate("document.getElementById('candleTradeStatus').textContent !== 'Initializing…'");
+    if (!panelReady) await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  assert.ok(panelReady, 'chart trading panel did not initialize');
+  assert.equal(await evaluate("window.MFXDerivConnection.account().connected"), false, 'use a disconnected isolated browser');
+  await evaluate("document.getElementById('candleTradeRise').click()");
+  let blocked = false;
+  for (let i = 0; i < 20 && !blocked; i++) {
+    blocked = await evaluate("/Connect an account/.test(document.getElementById('candleTradeStatus').textContent)");
+    if (!blocked) await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.ok(blocked, 'manual trading must require a connected account');
+  const panelRect = await evaluate("document.getElementById('candleTradeHead').getBoundingClientRect().toJSON()");
+  await send('Input.dispatchMouseEvent', { type:'mousePressed', x:panelRect.left+25, y:panelRect.top+15, button:'left', buttons:1, clickCount:1 });
+  await send('Input.dispatchMouseEvent', { type:'mouseMoved', x:20, y:300, button:'left', buttons:1 });
+  await send('Input.dispatchMouseEvent', { type:'mouseReleased', x:20, y:300, button:'left', buttons:0, clickCount:1 });
+  const moved = await evaluate("document.getElementById('candleTradePanel').getBoundingClientRect().toJSON()");
+  assert.ok(moved.left < panelRect.left && moved.left >= 0 && moved.right <= 320, "chart panel should drag within the viewport");
+
   for (const width of [320, 360, 390, 700]) {
     await send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: true });
     for (const page of ["live", "accounts", "grid", "digits", "supermathes", "candles", "sossow", "bazu"]) {
