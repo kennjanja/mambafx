@@ -1,4 +1,4 @@
-// Prediction Digit Trade keeps one contract outstanding and advances cycles on observed digits.
+// Prediction Digit Trade places one contract per accepted tick and advances cycles on observed digits.
 const PREFIX = "PDT:";
 const LIVE = new Set(["pricing", "buying", "open", "unknown"]);
 
@@ -58,7 +58,7 @@ export class PredictionDigitBot {
   pauseFeed(symbol) {
     if (!this.armed || symbol !== this.settings.symbol || this.feedPaused) return;
     this.feedPaused = true;
-    this.reason = "Tick feed interrupted; waiting for a fresh tick and open orders to settle";
+    this.reason = "Tick feed interrupted; waiting for a fresh tick";
     this.ex.cancelPricing(o => this.sessionOrders.has(o.id), "Tick feed interrupted before purchase");
     this.onChange();
   }
@@ -90,26 +90,10 @@ export class PredictionDigitBot {
     if (t.seq <= this.lastSeq || t.epoch <= this.lastEpoch) return;
     this.lastSeq = t.seq;
     this.lastEpoch = t.epoch;
-    if (this.feedPaused) {
-      if (this.hasUnresolved()) {
-        this.reason = "Tick feed restored; waiting for open orders to settle";
-        this.onChange();
-        return;
-      }
-      this.feedPaused = false;
-    }
+    if (this.feedPaused) this.feedPaused = false;
     if (this.cycle && t.digit === this.cycle.digit) {
-      const id = this.cycle.id;
       this.cycle = null;
-      this.ex.cancelPricing(o => o.intent?.cycleId === id, "Predicted digit observed before purchase");
-      this.reason = `Predicted digit ${t.digit} observed; waiting for a fresh prediction`;
-      this.onChange();
-      return;
-    }
-    if (this.hasUnresolved()) {
-      this.reason = "Waiting for the current contract to settle before the next attempt";
-      this.onChange();
-      return;
+      this.reason = `Predicted digit ${t.digit} observed; starting a fresh prediction cycle`;
     }
     if (!this.cycle) {
       const f = t.forecast;
