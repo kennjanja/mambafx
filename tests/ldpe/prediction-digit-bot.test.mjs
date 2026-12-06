@@ -36,7 +36,7 @@ function setup(overrides = {}) {
   return h;
 }
 
-test("PDT places one contract on every tick, including the digit-hit tick", () => {
+test("PDT places on every non-target tick and waits after a target hit", () => {
   const h = setup(); assert.equal(h.arm().ok, true);
   h.tick(4, 7);
   const first = h.orders()[0];
@@ -51,6 +51,10 @@ test("PDT places one contract on every tick, including the digit-hit tick", () =
   h.open(second);
 
   h.tick(7, 4);
+  assert.equal(h.orders().length, 2);
+  assert.equal(h.bot.cycle, null);
+  assert.match(h.bot.reason, /waiting for a fresh prediction/i);
+  h.tick(1, 4);
   const third = h.orders()[2];
   assert.equal(third.digit, 4);
   assert.equal(third.stake, 0.5);
@@ -58,7 +62,7 @@ test("PDT places one contract on every tick, including the digit-hit tick", () =
   assert.ok(h.sent.filter(m => m.proposal).every(m => m.contract_type === "DIGITMATCH" && m.duration === 1));
 });
 
-test("Deriv wins affect P/L only; an observed target starts and trades a fresh cycle immediately", () => {
+test("Deriv wins affect P/L only; a target hit ends the cycle before the next prediction", () => {
   const h = setup(); h.arm(); h.tick(1, 7);
   const first = h.orders()[0];
   h.open(first);
@@ -72,16 +76,29 @@ test("Deriv wins affect P/L only; an observed target starts and trades a fresh c
   assert.equal(second.stake, 1);
   h.open(second);
   h.tick(7, 3);
-  const third = h.orders()[2];
-  assert.equal(third.digit, 3);
-  assert.equal(third.stake, 0.5);
-  assert.equal(h.bot.cycle.digit, 3);
+  assert.equal(h.orders().length, 2);
+  assert.equal(h.bot.cycle, null);
 
   h.settle(second, -1);
   h.tick(5, 4);
-  assert.equal(h.orders()[3].digit, 3);
-  assert.equal(h.orders()[3].stake, 1);
+  assert.equal(h.orders()[2].digit, 4);
+  assert.equal(h.orders()[2].stake, 0.5);
   assert.equal(h.bot.pnl, 1);
+});
+
+test("a target hit cancels same-cycle purchases that have not reached Deriv", () => {
+  const h = setup(); h.arm(); h.tick(1, 7);
+  const pending = h.orders()[0], proposal = h.sent[0];
+  h.tick(7, 4);
+  assert.equal(pending.state, "rejected");
+  assert.equal(h.orders().length, 1);
+  h.callbacks.get(proposal.req_id)({ id: "late", ask_price: pending.stake });
+  assert.equal(h.sent.filter(m => m.buy).length, 0);
+  assert.equal(h.bot.armed, true);
+
+  h.tick(2, 4);
+  assert.equal(h.orders().length, 2);
+  assert.equal(h.orders()[1].digit, 4);
 });
 
 test("realized limits stop later ticks and cancel pricing orders", () => {
