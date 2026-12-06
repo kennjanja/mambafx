@@ -1,5 +1,5 @@
-import { createCandleTradeEngine } from './candleTradeEngine.js?v=1';
-import { createCandleTradeBroker } from './candleTradeBroker.js?v=1';
+import { createCandleTradeEngine } from './candleTradeEngine.js?v=2';
+import { createCandleTradeBroker } from './candleTradeBroker.js?v=2';
 import { createExecutionOwnership } from '../super-mathes/executionOwnership.js?v=1';
 import { openExecutionStore } from '../super-mathes/executionStorage.js?v=2';
 
@@ -45,6 +45,7 @@ function render(snapshot) {
     ' · ' + order.stake + ' ' + order.currency + ' · ' + order.phase +
     (order.contractId ? ' · ' + order.contractId : '') : '';
   $('candleTradeStatus').textContent = snapshot.message + detail;
+  $('candleTradeRecovery').hidden = !order || !['buying', 'unknown'].includes(order.phase);
   $('candleTradeRise').disabled = snapshot.busy || snapshot.running;
   $('candleTradeFall').disabled = snapshot.busy || snapshot.running;
   $('candleTradeStart').disabled = snapshot.busy || snapshot.running;

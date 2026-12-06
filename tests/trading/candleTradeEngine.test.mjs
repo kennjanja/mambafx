@@ -93,14 +93,21 @@ test('an uncertain buy is persisted and never retried, including after reload', 
   assert.equal(reload.calls.filter(c => c[0] === 'buy').length, 0);
 });
 
-test('incomplete settlement stops auto and cannot trigger another order', async () => {
+test('open or incomplete settlement stays pending and auto resumes after Deriv confirms the result', async () => {
   const h = harness(), engine = h.make();
   await engine.start(-1, config);
-  h.values.result = { status: 'won' };
+  h.values.result = { status: 'open' };
   await engine.pulse();
-  assert.equal(engine.snapshot().running, false);
+  assert.equal(engine.snapshot().running, true);
   assert.equal(engine.snapshot().state.phase, 'open');
   assert.equal(h.calls.filter(c => c[0] === 'buy').length, 1);
+  h.values.result = { status: 'pending' };
+  await engine.pulse();
+  assert.equal(engine.snapshot().running, true);
+  assert.match(engine.snapshot().message, /Awaiting Deriv settlement confirmation/);
+  h.values.result = { status: 'won', profit: 0.8 };
+  await engine.pulse();
+  assert.equal(h.calls.filter(c => c[0] === 'buy').length, 2);
 });
 
 test('switching from demo to real or reconnecting cannot silently redirect an auto session', async () => {

@@ -965,9 +965,10 @@ table.an-table tbody tr:last-child td{border-bottom:none}
         <label>Auto direction <select id="candleTradeDirection"><option value="1">Rise</option><option value="-1">Fall</option></select></label>
         <div class="candle-trade-actions"><button type="button" id="candleTradeStart">Start auto</button><button type="button" id="candleTradeStop">Stop</button></div>
         <div class="candle-trade-status" id="candleTradeStatus" role="status">Initializing…</div>
-        <label>Uncertain contract ID <input id="candleTradeContractId" inputmode="numeric" placeholder="Deriv ID"></label>
-        <button type="button" id="candleTradeReconcile">Reconcile ID</button>
-        <small>Flat stake. Auto repeats after confirmed settlement. Stop prevents new purchases; it does not sell an open contract. Reconcile only the exact purchase identified in Deriv history; matching details alone do not prove ownership. Browser backgrounding can suspend trading.</small>
+        <div id="candleTradeRecovery" hidden>
+          <label>Contract ID <input id="candleTradeContractId" inputmode="numeric" placeholder="Deriv ID"></label>
+          <button type="button" id="candleTradeReconcile">Reconcile</button>
+        </div>
       </div>
     </section>
     <div class="pa-toolbar">
@@ -34645,7 +34646,7 @@ try {
 })();
 </script>
 <script type="module">import * as E from "./src/analysis/all.js?v=9"; import * as TSM from "./src/analysis/tradeSignalMarkers.js?v=1"; window.MFXEngine = E; window.MFXTradeSignalMarkers = TSM; if (typeof CHART_TIMEFRAMES !== "undefined" && typeof drawTfCandles === "function") CHART_TIMEFRAMES.forEach(tf => drawTfCandles(tf.g));</script>
-<script type="module" src="src/trading/candleTradePanel.js?v=1"></script>
+<script type="module" src="src/trading/candleTradePanel.js?v=2"></script>
 <script type="module" src="src/ldpe/under-over-bot.js?v=2"></script>
 <script type="module" src="src/consec/consecAlert.js?v=1"></script>
 <script type="module" src="src/trading/fiveTickSignalEngine.js"></script>

@@ -82,6 +82,10 @@ export function createCandleTradeEngine({ broker, store, ownership, market, onCh
       notify('Contract ' + order.contractId + ' is open.');
       return false;
     }
+    if (result.status === 'pending') {
+      notify('Awaiting Deriv settlement confirmation for contract ' + order.contractId + '.');
+      return false;
+    }
     if (!['won', 'lost'].includes(result.status) || !Number.isFinite(result.profit))
       throw new Error('Settlement is incomplete; awaiting Deriv confirmation.');
     await save({ ...order, phase: 'settled', result: result.status, profit: result.profit });

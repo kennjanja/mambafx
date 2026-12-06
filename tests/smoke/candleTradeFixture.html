@@ -8,7 +8,7 @@
   <select id="candleTradeDirection"><option value="1">Rise</option><option value="-1">Fall</option></select>
   <button id="candleTradeStart">Start</button><button id="candleTradeStop">Stop</button>
   <div id="candleTradeStatus">Initializing…</div>
-  <input id="candleTradeContractId"><button id="candleTradeReconcile">Reconcile</button>
+  <div id="candleTradeRecovery" hidden><input id="candleTradeContractId"><button id="candleTradeReconcile">Reconcile</button></div>
 </div>
 <script type="module">
   const deleted = indexedDB.deleteDatabase('candle-chart-trading-v1');
@@ -53,5 +53,5 @@
   window.MFXDerivConnection = { account:()=>account, socket:()=>socket, nextRequestId:()=>++req };
   window.mfxAuthFetch = async path => ({ok:true,json:async()=>path==='/me/session'
     ? {logged_in:true,trade_authorized:true} : {data:[{account_id:'VRTC1',account_type:'demo'}]}});
-  await import('../../src/trading/candleTradePanel.js?v=1');
+  await import('../../src/trading/candleTradePanel.js?v=2');
 </script>
