@@ -36,49 +36,68 @@ function setup(overrides = {}) {
   return h;
 }
 
-test("overlapping trades keep the forecast digit through observed target ticks and project pending losses", () => {
+test("PDT allows one unresolved trade, retries misses, and advances on its own observed digit", () => {
   const h = setup(); assert.equal(h.arm().ok, true);
-  h.tick(4, 7); h.tick(7, 2); h.tick(3, 5);
-  const orders = h.orders();
-  assert.deepEqual(orders.map(o => o.digit), [7, 7, 7]);
-  assert.deepEqual(orders.map(o => o.stake), [0.5, 1, 2]);
-  assert.ok(h.sent.every(m => m.contract_type === "DIGITMATCH" && m.duration === 1));
-  h.open(orders[0]); h.open(orders[1]); h.open(orders[2]);
-  h.settle(orders[0], -0.5);
-  h.tick(3, 4);
-  assert.equal(h.orders()[3].stake, 4);
+  h.tick(4, 7);
+  const first = h.orders()[0];
+  assert.equal(first.digit, 7);
+  assert.equal(first.stake, 0.5);
+  h.open(first);
+
+  h.tick(3, 5);
+  assert.equal(h.orders().length, 1);
+  h.settle(first, 0.25);
+  h.tick(3, 5);
+  const second = h.orders()[1];
+  assert.equal(second.digit, 7);
+  assert.equal(second.stake, 1);
+  assert.ok(h.sent.filter(m => m.proposal).every(m => m.contract_type === "DIGITMATCH" && m.duration === 1));
+
+  h.open(second);
+  h.tick(7, 4);
+  assert.equal(h.bot.cycle, null);
+  assert.equal(h.orders().length, 2);
+  assert.match(h.bot.reason, /Predicted digit 7 observed/);
+  h.settle(second, -0.5);
+  h.tick(1, 4);
+  assert.equal(h.orders()[2].digit, 4);
 });
 
-test("confirmed win cancels old proposals and next tick chooses a fresh forecast; late results affect P/L only", () => {
-  const h = setup(); h.arm(); h.tick(1, 7); h.tick(2, 4); h.tick(3, 3);
-  const [a, b, c] = h.orders();
-  h.open(a); h.open(b);
-  const pendingProposal = h.sent.find(m => m.proposal && m.amount === c.stake);
-  h.settle(a, 2);
-  assert.equal(c.state, "rejected");
-  h.callbacks.get(pendingProposal.req_id)({ id: "late", ask_price: c.stake });
-  assert.equal(h.sent.filter(m => m.buy).length, 2);
+test("Deriv wins affect P/L only; a fresh cycle starts after the target digit is observed", () => {
+  const h = setup(); h.arm(); h.tick(1, 7);
+  const first = h.orders()[0];
+  h.open(first);
+  h.settle(first, 2);
+  assert.equal(h.bot.cycle.digit, 7);
+  assert.equal(h.bot.pnl, 2);
+
+  h.tick(2, 4);
+  const second = h.orders()[1];
+  assert.equal(second.digit, 7);
+  assert.equal(second.stake, 1);
+  h.open(second);
+  h.tick(7, 3);
+  assert.equal(h.bot.cycle, null);
+  assert.equal(h.orders().length, 2);
+
+  h.settle(second, -1);
   h.tick(5, 4);
-  assert.equal(h.orders()[3].digit, 4);
-  assert.equal(h.orders()[3].stake, 0.5);
-  h.settle(b, -1);
-  h.tick(7, 9);
-  assert.equal(h.orders()[4].digit, 4);
-  assert.equal(h.orders()[4].stake, 1);
+  assert.equal(h.orders()[2].digit, 4);
+  assert.equal(h.orders()[2].stake, 0.5);
   assert.equal(h.bot.pnl, 1);
 });
 
-test("realized limits stop new orders and cancel pricing but still count open settlements", () => {
-  const h = setup({ stopLoss: 0.5 }); h.arm(); h.tick(1); h.tick(2); h.tick(3);
-  const [a, b, c] = h.orders();
-  h.open(a); h.open(b); h.settle(a, -0.5);
+test("realized limits stop new orders while the open contract still settles", () => {
+  const h = setup({ stopLoss: 0.5 }); h.arm(); h.tick(1);
+  const [a] = h.orders();
+  h.open(a);
+  h.tick(2);
+  assert.equal(h.orders().length, 1);
+  h.settle(a, -0.5);
   assert.equal(h.bot.armed, false);
   assert.match(h.bot.reason, /Stop loss/);
-  assert.equal(c.state, "rejected");
-  h.tick(4); assert.equal(h.orders().length, 3);
-  assert.match(h.arm().reason, /still open/);
-  h.settle(b, -1);
-  assert.equal(h.bot.pnl, -1.5);
+  h.tick(4); assert.equal(h.orders().length, 1);
+  assert.equal(h.bot.pnl, -0.5);
   assert.equal(h.arm().ok, true);
 });
 
@@ -90,27 +109,23 @@ test("take profit stops and duplicate settlements do not count twice", () => {
   assert.match(h.bot.reason, /Target profit/);
 });
 
-test("feed interruptions pause new purchases and resume the same cycle after orders settle", () => {
-  const h = setup(); h.arm(); h.tick(1, 7); h.tick(2, 4);
-  const [open, pricing] = h.orders();
+test("feed interruptions pause attempts and resume the same cycle after an order settles", () => {
+  const h = setup(); h.arm(); h.tick(1, 7);
+  const [open] = h.orders();
   h.open(open);
-  const pending = h.sent.find(m => m.proposal && m.amount === pricing.stake);
   h.bot.pauseFeed("OTHER");
   assert.equal(h.bot.feedPaused, false);
   h.bot.pauseFeed("S"); h.bot.pauseFeed("S");
   assert.equal(h.bot.armed, true);
   assert.equal(h.bot.feedPaused, true);
-  assert.equal(pricing.state, "rejected");
-  h.callbacks.get(pending.req_id)({ id: "late", ask_price: pricing.stake });
-  assert.equal(h.sent.filter(m => m.buy).length, 1);
   h.tick(3, 5);
-  assert.equal(h.orders().length, 2);
+  assert.equal(h.orders().length, 1);
   h.settle(open, -0.5);
   h.tick(4, 6);
   assert.equal(h.bot.feedPaused, false);
   assert.equal(h.bot.pnl, -0.5);
-  assert.equal(h.orders()[2].digit, 7);
-  assert.equal(h.orders()[2].stake, 1);
+  assert.equal(h.orders()[1].digit, 7);
+  assert.equal(h.orders()[1].stake, 1);
 });
 
 test("a win or profit limit reached while feed is paused is honored before resuming", () => {
@@ -118,8 +133,8 @@ test("a win or profit limit reached while feed is paused is honored before resum
   const order = h.orders()[0]; h.open(order); h.bot.pauseFeed("S");
   h.settle(order, 2); h.tick(2, 4);
   assert.equal(h.bot.pnl, 2);
-  assert.equal(h.orders()[1].digit, 4);
-  assert.equal(h.orders()[1].stake, 0.5);
+  assert.equal(h.orders()[1].digit, 7);
+  assert.equal(h.orders()[1].stake, 1);
 
   const limited = setup({ targetProfit: 1 }); limited.arm(); limited.tick(1);
   const winner = limited.orders()[0]; limited.open(winner); limited.bot.pauseFeed("S");
@@ -195,10 +210,10 @@ test("missing buy identity and missing final profit stay unresolved until reconc
 });
 
 test("refuses an unsafe computed stake instead of continuing the progression", () => {
-  const h = setup({ stake: 100000, multiplier: 2 }); h.arm();
-  h.tick(1); h.tick(2);
+  const h = setup({ stake: 100000, multiplier: 2, stopLoss: 1000000 }); h.arm();
+  h.tick(1); const first = h.orders()[0]; h.open(first); h.settle(first, -100000);
+  h.tick(2);
   assert.equal(h.orders().length, 1);
-  assert.equal(h.orders()[0].state, "rejected");
   assert.equal(h.bot.armed, false);
   assert.match(h.bot.reason, /safety maximum/);
 });

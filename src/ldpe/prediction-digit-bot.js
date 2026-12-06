@@ -1,4 +1,4 @@
-// Overlapping DIGITMATCH cycles use confirmed contract outcomes, not observed tick digits.
+// Prediction Digit Trade keeps one contract outstanding and advances cycles on observed digits.
 const PREFIX = "PDT:";
 const LIVE = new Set(["pricing", "buying", "open", "unknown"]);
 
@@ -75,12 +75,6 @@ export class PredictionDigitBot {
       if (this.armed && (this.pnl >= this.settings.targetProfit || this.pnl <= -this.settings.stopLoss)) {
         return this.stop(this.pnl >= this.settings.targetProfit ? "Target profit reached" : "Stop loss reached");
       }
-      if (this.armed && order.result === "won" && this.cycle && order.intent.cycleId === this.cycle.id) {
-        const id = this.cycle.id;
-        this.cycle = null;
-        this.reason = "Win confirmed; waiting for the next current prediction";
-        this.ex.cancelPricing(o => o.intent?.cycleId === id, "Cycle won before purchase");
-      }
     }
     this.onChange();
   }
@@ -103,6 +97,19 @@ export class PredictionDigitBot {
         return;
       }
       this.feedPaused = false;
+    }
+    if (this.cycle && t.digit === this.cycle.digit) {
+      const id = this.cycle.id;
+      this.cycle = null;
+      this.ex.cancelPricing(o => o.intent?.cycleId === id, "Predicted digit observed before purchase");
+      this.reason = `Predicted digit ${t.digit} observed; waiting for a fresh prediction`;
+      this.onChange();
+      return;
+    }
+    if (this.hasUnresolved()) {
+      this.reason = "Waiting for the current contract to settle before the next attempt";
+      this.onChange();
+      return;
     }
     if (!this.cycle) {
       const f = t.forecast;
