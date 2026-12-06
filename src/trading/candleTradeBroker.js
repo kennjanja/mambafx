@@ -39,10 +39,11 @@ export function createCandleTradeBroker({ connection, authFetch, sessionKey }) {
         !Number.isFinite(Number(contract.buy_price)) || Math.abs(Number(contract.buy_price) - order.stake) > 1e-8 ||
         (order.transactionId && String(contract.transaction_ids?.buy) !== order.transactionId))
       throw new Error('Deriv contract does not match the recorded purchase.');
-    if (contract.is_sold === 0 && contract.status === 'open') return { status: 'open' };
-    if (contract.is_sold !== 1 || !['won', 'lost'].includes(contract.status) ||
+    const sold = contract.is_sold === 1 || contract.is_sold === true;
+    if (contract.status === 'open' && !sold) return { status: 'open' };
+    if (!sold || !['won', 'lost'].includes(contract.status) ||
         typeof contract.profit !== 'number' || !Number.isFinite(contract.profit))
-      throw new Error('Settlement is incomplete; awaiting Deriv confirmation.');
+      return { status: 'pending' };
     return { status: contract.status, profit: contract.profit };
   }
   return {

@@ -39,6 +39,7 @@ try {
   await evaluate("document.getElementById('candleTradeStart').click()");
   await waitFor("window.fixture.requests.filter(x => x.buy).length === 1", 'first buy');
   await waitFor("document.getElementById('candleTradeStatus').textContent.includes('open')", 'open contract');
+  assert.equal(await evaluate("document.getElementById('candleTradeRecovery').hidden"), true);
   await new Promise(resolve => setTimeout(resolve, 2500));
   assert.equal(await evaluate("fixture.requests.filter(x => x.buy).length"), 1);
   const first = await evaluate("fixture.requests.find(x => x.proposal)");

@@ -76,8 +76,10 @@ test('settlement and manual recovery require matching confirmed contract details
     { contractId: '123', transactionId: '456' });
   h.ws.handlers.proposal_open_contract = () => ({ ...contract, underlying_symbol: 'R_25' });
   await assert.rejects(h.broker.contract(order), /does not match/);
+  h.ws.handlers.proposal_open_contract = () => ({ ...contract, is_sold: 0, status: 'open' });
+  assert.deepEqual(await h.broker.contract(order), { status: 'open' });
   h.ws.handlers.proposal_open_contract = () => ({ ...contract, is_sold: 0, status: 'won' });
-  await assert.rejects(h.broker.contract(order), /incomplete/);
+  assert.deepEqual(await h.broker.contract(order), { status: 'pending' });
   h.ws.handlers.proposal_open_contract = () => ({ ...contract, date_start: 2000 });
   await assert.rejects(h.broker.recover({ ...order, transactionId: undefined, contractId: undefined }, '123'), /time/);
 });
