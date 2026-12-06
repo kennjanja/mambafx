@@ -1,4 +1,4 @@
-// Prediction Digit Trade places one contract per accepted tick and advances cycles on observed digits.
+// Prediction Digit Trade places per non-target tick and advances cycles on observed digits.
 const PREFIX = "PDT:";
 const LIVE = new Set(["pricing", "buying", "open", "unknown"]);
 
@@ -92,8 +92,12 @@ export class PredictionDigitBot {
     this.lastEpoch = t.epoch;
     if (this.feedPaused) this.feedPaused = false;
     if (this.cycle && t.digit === this.cycle.digit) {
+      const id = this.cycle.id;
       this.cycle = null;
-      this.reason = `Predicted digit ${t.digit} observed; starting a fresh prediction cycle`;
+      this.ex.cancelPricing(o => o.intent?.cycleId === id, "Predicted digit observed before purchase");
+      this.reason = `Predicted digit ${t.digit} observed; waiting for a fresh prediction`;
+      this.onChange();
+      return;
     }
     if (!this.cycle) {
       const f = t.forecast;
