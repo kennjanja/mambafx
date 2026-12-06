@@ -36,7 +36,7 @@ function setup(overrides = {}) {
   return h;
 }
 
-test("PDT allows one unresolved trade, retries misses, and advances on its own observed digit", () => {
+test("PDT places one contract on every tick, including the digit-hit tick", () => {
   const h = setup(); assert.equal(h.arm().ok, true);
   h.tick(4, 7);
   const first = h.orders()[0];
@@ -45,25 +45,20 @@ test("PDT allows one unresolved trade, retries misses, and advances on its own o
   h.open(first);
 
   h.tick(3, 5);
-  assert.equal(h.orders().length, 1);
-  h.settle(first, 0.25);
-  h.tick(3, 5);
   const second = h.orders()[1];
   assert.equal(second.digit, 7);
   assert.equal(second.stake, 1);
-  assert.ok(h.sent.filter(m => m.proposal).every(m => m.contract_type === "DIGITMATCH" && m.duration === 1));
-
   h.open(second);
+
   h.tick(7, 4);
-  assert.equal(h.bot.cycle, null);
-  assert.equal(h.orders().length, 2);
-  assert.match(h.bot.reason, /Predicted digit 7 observed/);
-  h.settle(second, -0.5);
-  h.tick(1, 4);
-  assert.equal(h.orders()[2].digit, 4);
+  const third = h.orders()[2];
+  assert.equal(third.digit, 4);
+  assert.equal(third.stake, 0.5);
+  assert.equal(h.bot.cycle.digit, 4);
+  assert.ok(h.sent.filter(m => m.proposal).every(m => m.contract_type === "DIGITMATCH" && m.duration === 1));
 });
 
-test("Deriv wins affect P/L only; a fresh cycle starts after the target digit is observed", () => {
+test("Deriv wins affect P/L only; an observed target starts and trades a fresh cycle immediately", () => {
   const h = setup(); h.arm(); h.tick(1, 7);
   const first = h.orders()[0];
   h.open(first);
@@ -77,28 +72,31 @@ test("Deriv wins affect P/L only; a fresh cycle starts after the target digit is
   assert.equal(second.stake, 1);
   h.open(second);
   h.tick(7, 3);
-  assert.equal(h.bot.cycle, null);
-  assert.equal(h.orders().length, 2);
+  const third = h.orders()[2];
+  assert.equal(third.digit, 3);
+  assert.equal(third.stake, 0.5);
+  assert.equal(h.bot.cycle.digit, 3);
 
   h.settle(second, -1);
   h.tick(5, 4);
-  assert.equal(h.orders()[2].digit, 4);
-  assert.equal(h.orders()[2].stake, 0.5);
+  assert.equal(h.orders()[3].digit, 3);
+  assert.equal(h.orders()[3].stake, 1);
   assert.equal(h.bot.pnl, 1);
 });
 
-test("realized limits stop new orders while the open contract still settles", () => {
-  const h = setup({ stopLoss: 0.5 }); h.arm(); h.tick(1);
-  const [a] = h.orders();
+test("realized limits stop later ticks and cancel pricing orders", () => {
+  const h = setup({ stopLoss: 0.5 }); h.arm(); h.tick(1); h.tick(2); h.tick(3);
+  const [a, b, c] = h.orders();
   h.open(a);
-  h.tick(2);
-  assert.equal(h.orders().length, 1);
+  h.open(b);
   h.settle(a, -0.5);
   assert.equal(h.bot.armed, false);
   assert.match(h.bot.reason, /Stop loss/);
-  h.tick(4); assert.equal(h.orders().length, 1);
-  assert.equal(h.bot.pnl, -0.5);
-  assert.equal(h.arm().ok, true);
+  assert.equal(c.state, "rejected");
+  h.tick(4); assert.equal(h.orders().length, 3);
+  assert.match(h.arm().reason, /still open/);
+  h.settle(b, -1);
+  assert.equal(h.bot.pnl, -1.5);
 });
 
 test("take profit stops and duplicate settlements do not count twice", () => {
@@ -109,23 +107,28 @@ test("take profit stops and duplicate settlements do not count twice", () => {
   assert.match(h.bot.reason, /Target profit/);
 });
 
-test("feed interruptions pause attempts and resume the same cycle after an order settles", () => {
+test("feed recovery resumes tick-by-tick orders without waiting for older contracts", () => {
   const h = setup(); h.arm(); h.tick(1, 7);
   const [open] = h.orders();
   h.open(open);
+  h.tick(2, 5);
+  const pricing = h.orders()[1];
   h.bot.pauseFeed("OTHER");
   assert.equal(h.bot.feedPaused, false);
   h.bot.pauseFeed("S"); h.bot.pauseFeed("S");
   assert.equal(h.bot.armed, true);
   assert.equal(h.bot.feedPaused, true);
+  assert.equal(pricing.state, "rejected");
   h.tick(3, 5);
-  assert.equal(h.orders().length, 1);
+  assert.equal(h.orders().length, 3);
+  assert.equal(h.bot.feedPaused, false);
+  assert.equal(h.orders()[2].digit, 7);
   h.settle(open, -0.5);
   h.tick(4, 6);
-  assert.equal(h.bot.feedPaused, false);
+  assert.equal(h.orders().length, 4);
   assert.equal(h.bot.pnl, -0.5);
-  assert.equal(h.orders()[1].digit, 7);
-  assert.equal(h.orders()[1].stake, 1);
+  assert.equal(h.orders()[3].digit, 7);
+  assert.equal(h.orders()[3].stake, 2);
 });
 
 test("a win or profit limit reached while feed is paused is honored before resuming", () => {
@@ -210,9 +213,8 @@ test("missing buy identity and missing final profit stay unresolved until reconc
 });
 
 test("refuses an unsafe computed stake instead of continuing the progression", () => {
-  const h = setup({ stake: 100000, multiplier: 2, stopLoss: 1000000 }); h.arm();
-  h.tick(1); const first = h.orders()[0]; h.open(first); h.settle(first, -100000);
-  h.tick(2);
+  const h = setup({ stake: 100000, multiplier: 2 }); h.arm();
+  h.tick(1); h.tick(2);
   assert.equal(h.orders().length, 1);
   assert.equal(h.bot.armed, false);
   assert.match(h.bot.reason, /safety maximum/);
