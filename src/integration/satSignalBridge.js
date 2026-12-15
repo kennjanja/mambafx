@@ -132,13 +132,30 @@ export { RESULT as BRIDGE_RESULT };
 /** The bridge singleton installed on window. */
 export class SatSignalBridge {
   constructor(config = {}, deps = {}) {
-    this.config = Object.assign({ baseUrl: '', token: '', enabled: false, timeoutMs: 8000,
+    // Phase 13.1: the browser NEVER holds the SAT token. It talks only to the
+    // same-origin local MambaFX proxy (server.js -> src/integration/satProxy.js)
+    // which adds the Bearer token server-side. `baseUrl` is the proxy origin
+    // ('' = same origin); it is not the Super AI Trader origin.
+    this.config = Object.assign({ baseUrl: '', enabled: false, timeoutMs: 8000,
       dedupKey: 'mfx_sat_dedup_v1', onEvent: null }, config);
+    delete this.config.token; // never accept a token in browser config
     this.fetchImpl = deps.fetchImpl || globalThis.fetch;
     this.dedup = deps.dedup || new BrowserDedupStore(this.config.dedupKey);
     this.correlator = deps.correlator || new BridgeFeedbackCorrelator();
     this._inflight = new Set();
+    this._proxyCfg = deps.proxyConfig || null;
     this.stats = { submitted: 0, accepted: 0, duplicate: 0, rejected: 0, errors: 0 };
+  }
+  async _getProxyConfig() {
+    if (this._proxyCfg) return this._proxyCfg;
+    const base = (this.config.baseUrl || '').replace(/\/$/, '');
+    const resp = await this.fetchImpl(base + '/api/sat/config', { method: 'GET', headers: { Accept: 'application/json' } });
+    if (!resp || resp.status !== 200) throw new Error('proxy_config_unavailable');
+    const body = await resp.json();
+    const cfg = body && body.config ? body.config : null;
+    if (!cfg || typeof cfg.csrfToken !== 'string') throw new Error('proxy_config_invalid');
+    this._proxyCfg = cfg;
+    return cfg;
   }
 
   _emit(ev) { try { if (typeof this.config.onEvent === 'function') this.config.onEvent(ev); } catch (_) {} }
@@ -157,17 +174,20 @@ export class SatSignalBridge {
     this._inflight.add(id);
     this.dedup.mark(id, 'IN_FLIGHT');
     this.stats.submitted += 1;
-    if (!this.config.baseUrl || !this.config.token) {
-      this._inflight.delete(id); this.stats.errors += 1;
-      return { result: RESULT.CONFIG_ERROR, instruction_id: id };
-    }
+    let proxyCfg;
+    try { proxyCfg = await this._getProxyConfig(); }
+    catch (_) { this._inflight.delete(id); this.stats.errors += 1; return { result: RESULT.CONFIG_ERROR, instruction_id: id }; }
+    if (!proxyCfg.enabled) { this._inflight.delete(id); return { result: RESULT.DISABLED, instruction_id: id }; }
+    const proxyBase = (this.config.baseUrl || '').replace(/\/$/, '');
+    const proxyEndpoint = proxyCfg.proxyEndpoint || '/api/sat/instructions';
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
     let resp;
     try {
-      resp = await this.fetchImpl(this.config.baseUrl.replace(/\/$/, '') + ENDPOINT_PATH, {
+      // Same-origin local proxy only. NO Authorization header / NO token here.
+      resp = await this.fetchImpl(proxyBase + proxyEndpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.config.token },
+        headers: { 'Content-Type': 'application/json', 'X-MFX-CSRF': proxyCfg.csrfToken },
         body: JSON.stringify(payload), signal: controller.signal,
       });
     } catch (err) {
@@ -184,6 +204,7 @@ export class SatSignalBridge {
     else if (resp.status === 409) result = RESULT.DUPLICATE;
     else if (resp.status === 400) result = RESULT.REJECTED;
     else if (resp.status === 401 || resp.status === 403) result = RESULT.AUTH_FAILED;
+    else if (resp.status === 503) result = RESULT.CONFIG_ERROR; // proxy disabled/not configured
     else if (resp.status >= 500) result = RESULT.SERVER_ERROR;
     else result = RESULT.MALFORMED;
     this.dedup.mark(id, result); this._inflight.delete(id);

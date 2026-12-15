@@ -31,14 +31,23 @@ function makeBridge(over = {}, fetchImpl) {
   const ls = over._ls || memLocalStorage();
   globalThis.localStorage = ls;
   const dedup = new BrowserDedupStore(over.dedupKey || 'k');
-  const cfg = Object.assign({ baseUrl: 'http://127.0.0.1:8765', token: 'tkn', enabled: true, dedupKey: 'k' }, over);
+  const cfg = Object.assign({ baseUrl: 'http://127.0.0.1:8765', enabled: true, dedupKey: 'k' }, over);
+  // Phase 13.1: the browser bridge cfg never carries a token.
   return new SatSignalBridge(cfg, { fetchImpl: fetchImpl || mockFetch(202, { instruction_id: 'x' }), dedup });
 }
 
-function mockFetch(status, body = {}) {
+const PROXY_CFG = { enabled: true, proxyEndpoint: '/api/sat/instructions', csrfHeader: 'X-MFX-CSRF', csrfToken: 'csrf-abc', configured: true };
+function mockFetch(status, body = {}, cfg = PROXY_CFG) {
   const calls = [];
-  const fn = async (url, init) => { calls.push({ url, init }); return { status, json: async () => body }; };
+  const fn = async (url, init) => {
+    calls.push({ url, init });
+    if (String(url).endsWith('/api/sat/config')) {
+      return { status: 200, json: async () => ({ ok: true, config: cfg }) };
+    }
+    return { status, json: async () => body };
+  };
   fn.calls = calls;
+  fn.submissions = () => calls.filter((c) => String(c.url).includes('/api/sat/instructions'));
   return fn;
 }
 
@@ -54,14 +63,18 @@ test('1. a finalized signal reaches the instruction client and builds a payload'
   assert.match(built.payload.signal_id, /^mfx-[0-9a-f]{32}$/);
 });
 
-test('2. a valid signal creates exactly one instruction (POST once, 202)', async () => {
+test('2. a valid signal creates exactly one instruction (POST once to the local proxy, 202)', async () => {
   const fetchImpl = mockFetch(202, { instruction_id: 'x' });
   const b = makeBridge({}, fetchImpl);
   const r = await b.submitFinalizedSignal(SIG);
   assert.equal(r.result, BRIDGE_RESULT.ACCEPTED);
-  assert.equal(fetchImpl.calls.length, 1);
-  assert.equal(fetchImpl.calls[0].url, 'http://127.0.0.1:8765/v1/sources/MAMBAFX/instructions');
-  assert.equal(fetchImpl.calls[0].init.headers.Authorization, 'Bearer tkn');
+  const subs = fetchImpl.submissions();
+  assert.equal(subs.length, 1);
+  assert.equal(subs[0].url, 'http://127.0.0.1:8765/api/sat/instructions');
+  // browser sends the CSRF header, NOT a token / Authorization header
+  assert.equal(subs[0].init.headers['X-MFX-CSRF'], 'csrf-abc');
+  assert.equal(subs[0].init.headers.Authorization, undefined);
+  assert.equal(subs[0].init.headers.authorization, undefined);
 });
 
 test('3. repeated callbacks do not duplicate instructions', async () => {
@@ -70,7 +83,7 @@ test('3. repeated callbacks do not duplicate instructions', async () => {
   await b.submitFinalizedSignal(SIG);
   const r2 = await b.submitFinalizedSignal(SIG);
   assert.equal(r2.result, BRIDGE_RESULT.DUPLICATE);
-  assert.equal(fetchImpl.calls.length, 1);
+  assert.equal(fetchImpl.submissions().length, 1);
 });
 
 test('4. repeated rendering (same epoch) does not submit again', async () => {
@@ -79,21 +92,21 @@ test('4. repeated rendering (same epoch) does not submit again', async () => {
   await b.submitFinalizedSignal(SIG);
   await b.submitFinalizedSignal({ ...SIG }); // re-render
   await b.submitFinalizedSignal({ ...SIG });
-  assert.equal(fetchImpl.calls.length, 1);
+  assert.equal(fetchImpl.submissions().length, 1);
 });
 
 test('5. restart (new bridge, same persistent dedup) does not resubmit', async () => {
   const ls = memLocalStorage(); globalThis.localStorage = ls;
   const f1 = mockFetch(202, {});
-  const b1 = new SatSignalBridge({ baseUrl: 'http://x', token: 't', enabled: true, dedupKey: 'persist' },
+  const b1 = new SatSignalBridge({ baseUrl: 'http://x', enabled: true, dedupKey: 'persist' },
     { fetchImpl: f1, dedup: new BrowserDedupStore('persist') });
   await b1.submitFinalizedSignal(SIG);
   const f2 = mockFetch(202, {});
-  const b2 = new SatSignalBridge({ baseUrl: 'http://x', token: 't', enabled: true, dedupKey: 'persist' },
+  const b2 = new SatSignalBridge({ baseUrl: 'http://x', enabled: true, dedupKey: 'persist' },
     { fetchImpl: f2, dedup: new BrowserDedupStore('persist') });
   const r = await b2.submitFinalizedSignal(SIG);
   assert.equal(r.result, BRIDGE_RESULT.DUPLICATE);
-  assert.equal(f2.calls.length, 0);
+  assert.equal(f2.submissions().length, 0);
 });
 
 test('6. invalid signals are rejected before any network call', async () => {
@@ -103,7 +116,7 @@ test('6. invalid signals are rejected before any network call', async () => {
   assert.equal((await b.submitFinalizedSignal({ ...SIG, direction: 0 })).result, BRIDGE_RESULT.REJECTED);
   assert.equal((await b.submitFinalizedSignal({ ...SIG, stake: 0 })).result, BRIDGE_RESULT.REJECTED);
   assert.equal((await b.submitFinalizedSignal({ ...SIG, epoch: undefined })).result, BRIDGE_RESULT.REJECTED);
-  assert.equal(fetchImpl.calls.length, 0);
+  assert.equal(fetchImpl.submissions().length, 0);
 });
 
 test('7. HTTP 202 handled correctly', async () => {
@@ -123,16 +136,19 @@ test('9. authentication failure handled correctly', async () => {
 
 test('10. network timeout does not create a second instruction', async () => {
   const ls = memLocalStorage(); globalThis.localStorage = ls;
-  const abortFetch = async () => { const e = new Error('aborted'); e.name = 'AbortError'; throw e; };
-  const b = new SatSignalBridge({ baseUrl: 'http://x', token: 't', enabled: true, dedupKey: 'to' },
+  const abortFetch = async (url) => {
+    if (String(url).endsWith('/api/sat/config')) return { status: 200, json: async () => ({ ok: true, config: PROXY_CFG }) };
+    const e = new Error('aborted'); e.name = 'AbortError'; throw e;
+  };
+  const b = new SatSignalBridge({ baseUrl: 'http://x', enabled: true, dedupKey: 'to' },
     { fetchImpl: abortFetch, dedup: new BrowserDedupStore('to') });
   const r = await b.submitFinalizedSignal(SIG);
   assert.equal(r.result, BRIDGE_RESULT.TIMEOUT);
   const f2 = mockFetch(202, {});
-  const b2 = new SatSignalBridge({ baseUrl: 'http://x', token: 't', enabled: true, dedupKey: 'to' },
+  const b2 = new SatSignalBridge({ baseUrl: 'http://x', enabled: true, dedupKey: 'to' },
     { fetchImpl: f2, dedup: new BrowserDedupStore('to') });
   assert.equal((await b2.submitFinalizedSignal(SIG)).result, BRIDGE_RESULT.DUPLICATE);
-  assert.equal(f2.calls.length, 0);
+  assert.equal(f2.submissions().length, 0);
 });
 
 test('11. server failure does not trigger direct execution', async () => {
@@ -213,14 +229,14 @@ test('17. the instruction client cannot initiate a Deriv purchase (no WS/buy cod
   const b = makeBridge({}, fetchImpl);
   await b.submitFinalizedSignal(SIG);
   // only one fetch to the SAT endpoint; no Deriv host
-  assert.ok(fetchImpl.calls.every((c) => !/deriv/i.test(c.url)));
+  assert.ok(fetchImpl.submissions().every((c) => !/deriv/i.test(c.url)));
 });
 
 test('disabled by default: no submission when enabled !== true', async () => {
   const fetchImpl = mockFetch(202, {});
   const b = makeBridge({ enabled: false }, fetchImpl);
   assert.equal((await b.submitFinalizedSignal(SIG)).result, BRIDGE_RESULT.DISABLED);
-  assert.equal(fetchImpl.calls.length, 0);
+  assert.equal(fetchImpl.submissions().length, 0);
 });
 
 test('index.html wires the bridge at the finalized 5-tick-run signal point', () => {

@@ -170,3 +170,78 @@ node scripts/run-all-tests.mjs analysis;  # ... bazu, ldpe, integration
 # Super AI Trader
 pytest tests/test_phase12_1_bridge_payload.py tests/test_phase12_mambafx_token.py
 ```
+
+---
+
+## Phase 13.1 — secure credential architecture (server-side proxy)
+
+**The `MAMBAFX_API_TOKEN` never reaches browser JavaScript.** It is read only
+by the MambaFX server-side proxy (`server.js` + `src/integration/satProxy.js`)
+and by the Super AI Trader server (`.env`).
+
+```
+MambaFX browser (index.html, no token)
+   |  finalized 5-tick signal  ->  POST /api/sat/instructions  (same-origin + X-MFX-CSRF)
+   v
+MambaFX local proxy  (server.js -> src/integration/satProxy.js)   [MAMBAFX_API_TOKEN]
+   |  Authorization: Bearer <MAMBAFX_API_TOKEN>
+   v
+Super AI Trader  POST /v1/sources/MAMBAFX/instructions
+```
+
+### Proxy (MambaFX, `server.js`)
+- `GET /api/sat/config` (same-origin only) → non-secret `{ enabled, proxyEndpoint, csrfToken }`.
+- `POST /api/sat/instructions` (same-origin + `X-MFX-CSRF`, default OFF) →
+  validates the signal payload (strict field whitelist, 16 KB limit) →
+  forwards with the Bearer token server-side to the FIXED `SUPER_AI_TRADER_BASE_URL`
+  (validated loopback host allowlist — no arbitrary URL / SSRF) → sanitized
+  response (never echoes Authorization/credentials; never logs the token).
+- Timeout (default 8 s), 5xx → 502, timeout → 504, 409 passthrough, disabled → 503.
+- Preserves the stable `instruction_id`, idempotency (browser dedup + SAT 409).
+- No Deriv WebSocket; no direct-purchase fallback.
+
+### Super AI Trader config (`.env`)
+```
+MAMBAFX_API_TOKEN=<dedicated, >=32 chars; never commit>
+MAMBAFX_INSTRUCTION_INGEST_ENABLED=1
+```
+Dedicated token is accepted ONLY on `/v1/sources/MAMBAFX/instructions`
+(not admin/execution endpoints). Global `SUPER_AI_TRADER_TOKEN` is unchanged.
+
+### MambaFX config (server-side env; TOML/`.env` is not required by the browser)
+```
+SUPER_AI_TRADER_BASE_URL=http://127.0.0.1:8765
+MAMBAFX_API_TOKEN=<same dedicated token>
+MAMBAFX_INSTRUCTION_SUBMIT_ENABLED=1
+MAMBAFX_PROXY_HOST=127.0.0.1
+MAMBAFX_PROXY_PORT=8787
+SUPER_AI_TRADER_TIMEOUT_MS=8000
+SUPER_AI_TRADER_ALLOWED_HOSTS=127.0.0.1,localhost,::1
+```
+The browser's `window.__MFX_SAT_CONFIG` contains **no token** — only optional
+`proxyBase`, `enabled`, `timeoutMs`, `dedupKey`. The proxy decides whether
+submission is enabled (`MAMBAFX_INSTRUCTION_SUBMIT_ENABLED`).
+
+### PowerShell setup (placeholders only)
+```powershell
+$tok = python -c "import secrets; print(secrets.token_urlsafe(48))"
+Add-Content C:\Users\Administrator\super-ai-trader\.env "MAMBAFX_API_TOKEN=$tok"
+Add-Content C:\Users\Administrator\super-ai-trader\.env "MAMBAFX_INSTRUCTION_INGEST_ENABLED=1"
+# MambaFX proxy env (process / launcher), NOT in the browser:
+#   $env:SUPER_AI_TRADER_BASE_URL="http://127.0.0.1:8765"
+#   $env:MAMBAFX_API_TOKEN=$tok
+#   $env:MAMBAFX_INSTRUCTION_SUBMIT_ENABLED="1"
+#   $env:MAMBAFX_PROXY_PORT="8787"
+# restart Super AI Trader, then start MambaFX server.js (node server.js)
+```
+
+### Readiness check (read-only; never prints credentials)
+```powershell
+C:\Users\Administrator\super-ai-trader\.venv\Scripts\python.exe -m super_ai_trader.mambafx_integration_check
+```
+Statuses: `READY FOR NON-TRADING INTEGRATION TEST` / `CONFIGURATION INCOMPLETE` /
+`SECURITY VALIDATION FAILED`. READY is NOT permission to trade.
+
+### Safety
+`EXECUTION_ENABLED = False`, `MAMBAFX_EXECUTION_ENABLED = False`, startup
+DISARMED, purchase gate intact, `buyRiseFall` fails closed. No DEMO/REAL trades.

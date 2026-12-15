@@ -10,6 +10,8 @@ const url   = require('url');
 
 const PORT = 5000;
 const ROOT = __dirname;
+const { createSatProxy } = require('./src/integration/satProxy');
+const _satProxy = createSatProxy({ env: process.env, log: (...a) => console.log('[sat-proxy]', ...a) });
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -74,6 +76,12 @@ http.createServer(async (req, res) => {
     return;
   }
 
+  // ── API: Super AI Trader integration proxy (Phase 13.1) ───────────
+  // The browser posts finalized signals here; the MAMBAFX_API_TOKEN stays server-side.
+  if (reqPath === '/api/sat/config' || reqPath === '/api/sat/instructions') {
+    try { const handled = await _satProxy.handle(req, res); if (handled !== false) return; }
+    catch (e) { console.error('[sat-proxy]', e.message); try { json(res, 500, { ok: false, error: 'proxy_error' }); } catch (_) {} return; }
+  }
   // ── API: GET /api/phase8/seal ───────────────────────────────────────────
   if (req.method === 'GET' && reqPath === '/api/phase8/seal') {
     try {

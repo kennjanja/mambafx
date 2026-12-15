@@ -779,12 +779,14 @@ table.an-table tbody tr:last-child td{border-bottom:none}
 <script type="module">
   import { initSatSignalBridge } from "./src/integration/satSignalBridge.js";
   try {
+    // Phase 13.1: NO token in browser config. The browser only talks to the
+    // same-origin local MambaFX proxy (/api/sat/*); the proxy adds the SAT
+    // Bearer token server-side. Enabling is decided by the server-side proxy
+    // (MAMBAFX_INSTRUCTION_SUBMIT_ENABLED); the browser never holds a secret.
     var cfg = (window.__MFX_SAT_CONFIG) || {};
-    // Explicit opt-in only; never enabled implicitly. Token is never logged.
     initSatSignalBridge({
-      baseUrl: cfg.baseUrl || "",
-      token: cfg.token || "",
-      enabled: cfg.enabled === true,
+      baseUrl: cfg.proxyBase || "",
+      enabled: cfg.enabled !== false,
       timeoutMs: cfg.timeoutMs || 8000,
       dedupKey: cfg.dedupKey || "mfx_sat_dedup_v1"
     });
