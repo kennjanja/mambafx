@@ -8,7 +8,8 @@ const fs    = require('fs');
 const path  = require('path');
 const url   = require('url');
 
-const PORT = 5000;
+const PORT = Number(process.env.PORT) || Number(process.env.MAMBAFX_PROXY_PORT) || 5000;
+if (!process.env.MAMBAFX_PROXY_PORT) process.env.MAMBAFX_PROXY_PORT = String(PORT);
 const ROOT = __dirname;
 const { createSatProxy } = require('./src/integration/satProxy');
 const _satProxy = createSatProxy({ env: process.env, log: (...a) => console.log('[sat-proxy]', ...a) });

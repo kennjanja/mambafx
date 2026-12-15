@@ -245,3 +245,87 @@ Statuses: `READY FOR NON-TRADING INTEGRATION TEST` / `CONFIGURATION INCOMPLETE` 
 ### Safety
 `EXECUTION_ENABLED = False`, `MAMBAFX_EXECUTION_ENABLED = False`, startup
 DISARMED, purchase gate intact, `buyRiseFall` fails closed. No DEMO/REAL trades.
+
+---
+
+## Phase 13.2 — non-trading integration verification
+
+**No trading was performed. This phase verifies instruction ingestion,
+validation, persistence and feedback with synthetic signals only.**
+
+### Required environment
+
+Super AI Trader `.env`:
+```
+MAMBAFX_API_TOKEN=<dedicated, >=32 chars>
+MAMBAFX_INSTRUCTION_INGEST_ENABLED=1
+```
+MambaFX server env (process; NOT the browser):
+```
+SUPER_AI_TRADER_BASE_URL=http://127.0.0.1:8765
+MAMBAFX_API_TOKEN=<same dedicated token>
+MAMBAFX_INSTRUCTION_SUBMIT_ENABLED=1
+MAMBAFX_PROXY_HOST=127.0.0.1
+MAMBAFX_PROXY_PORT=8787
+SUPER_AI_TRADER_TIMEOUT_MS=8000
+SUPER_AI_TRADER_ALLOWED_HOSTS=127.0.0.1,localhost,::1
+```
+(The MambaFX `server.js` port is `process.env.PORT` / `MAMBAFX_PROXY_PORT`, default 5000.)
+
+### Configuration validation (read-only, never prints tokens)
+```powershell
+C:\Users\Administrator\super-ai-trader\.venv\Scripts\python.exe -m super_ai_trader.mambafx_config_validate
+```
+Prints per-setting CONFIGURED/MISSING, ENABLED/DISABLED, VALID/INVALID, and
+endpoint availability; overall status: `READY FOR NON-TRADING INTEGRATION TEST`
+/ `CONFIGURED — SERVICES NOT RUNNING` / `CONFIGURATION INCOMPLETE` /
+`SECURITY VALIDATION FAILED`. READY is NOT permission to trade.
+
+### Start / restart
+```powershell
+# 1) Super AI Trader (loads .env)
+cd C:\Users\Administrator\super-ai-trader; .venv\Scripts\python.exe -m super_ai_trader
+# 2) MambaFX server-side proxy (env as above)
+cd C:\Users\Administrator\mambafx; node server.js
+```
+Restart = stop and start the process; `.env`/env are re-read.
+
+### Synthetic non-trading end-to-end test (configured live proxy)
+```powershell
+cd C:\Users\Administrator\mambafx
+node scripts\synthetic-signal.mjs --proxy http://127.0.0.1:8787
+```
+Refuses (exit 3) if the proxy reports submission disabled. Sends ONE
+schema-valid synthetic instruction (`mfx-phase132-synthetic-<epoch>`) through
+`POST /api/sat/instructions`; expects **HTTP 202** with
+`execution_status: NOT_EXECUTED`, `source_id: MAMBAFX`, a preserved
+`instruction_id`/`prediction_id`. Expected failure codes: 400 (invalid),
+401/403 (auth/CSRF), 409 (duplicate), 503 (disabled), 502/504 (SAT unreachable/timeout).
+
+### Inspecting state (no credential in browser)
+- SAT: `GET /v1/executions?instruction_id=<id>` (global token) → `item`,
+  `contract`, `settlement`, `source_id`.
+- Feedback correlation (browser): `window.__mfxSatBridge.applyFeedback(event)`
+  / `feedbackState(instructionId)`; lifecycle states VALIDATED, NOT_EXECUTED,
+  REJECTED, EXECUTING, EXECUTED, UNCERTAIN, CONTRACT_IDENTIFIED, CONTRACT_SETTLED.
+  VALIDATED is never EXECUTED; UNCERTAIN is never NOT_EXECUTED.
+
+### Confirm execution remains disabled
+`EXECUTION_ENABLED = False`, `MAMBAFX_EXECUTION_ENABLED = False`, startup
+DISARMED; ingestion creates no purchase authorization.
+
+### Automated non-trading tests (isolated temp DB + temp tokens)
+```powershell
+# MambaFX: real server.js proxy -> real SAT server, synthetic signals
+cd C:\Users\Administrator\mambafx; node --test tests/integration/satLiveServer.integration.test.mjs
+node scripts\run-all-tests.mjs integration
+# Super AI Trader
+cd C:\Users\Administrator\super-ai-trader; .venv\Scripts\python.exe -m pytest tests\test_phase132_config_validate.py
+```
+
+### Troubleshooting
+- `CONFIGURATION INCOMPLETE`: set the two SAT `.env` vars + MambaFX proxy env.
+- `UNREACHABLE` SAT: start the SAT server; check host/port.
+- `proxy_config_endpoint UNREACHABLE`: start `node server.js`; check port.
+- `AUTH_FAILED`: the MambaFX proxy token differs from SAT `MAMBAFX_API_TOKEN`.
+- `DISABLED`: `MAMBAFX_INSTRUCTION_SUBMIT_ENABLED=1` (proxy) / `MAMBAFX_INSTRUCTION_INGEST_ENABLED=1` (SAT).
