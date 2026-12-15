@@ -6,6 +6,23 @@
 const http  = require('http');
 const fs    = require('fs');
 const path  = require('path');
+// Phase 13.3: load a local, gitignored .env for the server-side SAT proxy
+// config (SUPER_AI_TRADER_BASE_URL, MAMBAFX_API_TOKEN, ...). Explicit process
+// environment always wins (no override). The token never reaches the browser.
+function loadLocalEnvFile(file) {
+  try {
+    if (!fs.existsSync(file)) return;
+    for (const raw of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line || line.startsWith('#')) continue;
+      const i = line.indexOf('=');
+      if (i < 0) continue;
+      const k = line.slice(0, i).trim(); const v = line.slice(i + 1).trim();
+      if (k && process.env[k] === undefined) process.env[k] = v;
+    }
+  } catch (_) { /* best effort */ }
+}
+loadLocalEnvFile(require('path').join(__dirname, '.env'));
 const url   = require('url');
 
 const PORT = Number(process.env.PORT) || Number(process.env.MAMBAFX_PROXY_PORT) || 5000;
@@ -148,7 +165,7 @@ http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-cache' });
     res.end(data);
   });
-}).listen(PORT, '0.0.0.0', () => {
+}).listen(PORT, process.env.MAMBAFX_PROXY_HOST || '127.0.0.1', () => {
   console.log(`Mamba FX static server running on port ${PORT}`);
   console.log(`Open the preview to see index.html`);
   console.log(`Phase 7 audit: /msd-phase7-audit.html`);
