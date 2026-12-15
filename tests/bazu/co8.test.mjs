@@ -40,9 +40,14 @@ test('buyRiseFall is referenced only by execution.js and choke3m.js', () => {
   assert.deepEqual(offenders, []);
   assert.ok(!/buyRiseFall/.test(fs.readFileSync(path.resolve('index.html'), 'utf8')));
 });
-test('buyRiseFall refuses to run without a guard', async () => {
+test('buyRiseFall is disabled: execution is delegated to Super AI Trader', async () => {
   const { buyRiseFall } = await import('../../src/bazu/execution.js');
-  await assert.rejects(() => buyRiseFall({ symbol: 'R_100', contractType: 'CALL', stake: 1, duration: { n: 1, unit: 'm' } }), /guard/i);
+  // Phase 12: the legacy direct-purchase path is removed (fails closed);
+  // no proposal and no buy can be opened on the Deriv socket.
+  await assert.rejects(
+    () => buyRiseFall({ symbol: 'R_100', contractType: 'CALL', stake: 1, duration: { n: 1, unit: 'm' } }),
+    /EXECUTION DELEGATED TO SUPER AI TRADER/,
+  );
 });
 
 // ---- c: family agreement counts correlated features once ----
@@ -196,24 +201,19 @@ test('stale ticks produce a DATA wait in families mode', () => {
 });
 
 // ---- i: the chosen duration reaches the Deriv proposal and buy; a manual override changes it ----
-test('signal duration appears in proposal and buy requests; manual override changes it', async () => {
+test('signal duration no longer triggers a Deriv proposal/buy (delegated to Super AI Trader)', async () => {
+  // Phase 12: the MambaFX choke point must no longer open a Deriv proposal or
+  // buy. Executing through the choke now fails closed and sends nothing.
   const sent = [];
   globalThis.window = { gridPending: {}, gridAuthed: true, gridIsVirtual: true, gridCurrency: 'USD', gridBalance: 1000,
-    gridWs: { readyState: 1, send(raw) { const m = JSON.parse(raw); sent.push(m); setImmediate(() => window.gridPending[m.req_id](m.proposal ? { id: 'p1', ask_price: 1, payout: 1.95 } : { buy: { contract_id: 7, buy_price: 1, payout: 1.95 } })); } } };
+    gridWs: { readyState: 1, send(raw) { sent.push(JSON.parse(raw)); } } };
   try {
     const { accountInfo } = await import('../../src/bazu/execution.js');
-    const e = mkEnv({ account: accountInfo, buy: undefined, durationFor: (sig) => ({ n: 10, unit: 't' }) });
+    const e = mkEnv({ account: accountInfo, buy: undefined, durationFor: () => ({ n: 10, unit: 't' }) });
     const { signal } = e.book.observe('R_100', mkPred({ duration: { key: '10t' } }), 1000);
     const r = await e.choke.execute({ signalId: signal.id, stake: 1 });
-    assert.equal(r.ok, true);
-    const prop = sent.find((m) => m.proposal), buy = sent.find((m) => m.buy);
-    assert.equal(prop.duration, 10); assert.equal(prop.duration_unit, 't'); assert.equal(prop.underlying_symbol, 'R_100');
-    assert.ok(buy.buy === 'p1' || buy.parameters);
-    sent.length = 0;
-    const m = await e.choke.manual({ symbol: 'R_100', contractType: 'CALL', duration: { n: 5, unit: 'm' }, stake: 1, confirmed: true });
-    assert.equal(m.ok, true);
-    const p2 = sent.find((x) => x.proposal);
-    assert.equal(p2.duration, 5); assert.equal(p2.duration_unit, 'm');
+    assert.equal(r.ok, false);
+    assert.equal(sent.length, 0, 'no proposal or buy request may leave MambaFX');
   } finally { delete globalThis.window; }
 });
 

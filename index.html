@@ -713,6 +713,67 @@ table.an-table tbody tr:last-child td{border-bottom:none}
 </style>
 <link rel="stylesheet" href="src/bazu/bazu.css">
 <script src="src/modules/moduleSwitches.js?v=1"></script>
+<!-- Phase 12: Super AI Trader is the sole execution authority. This fail-closed
+     gate wraps window.WebSocket and drops every Deriv purchase frame (proposal /
+     buy) from any code path (grid, engine, digit, over/under, rise/fall, LDPE,
+     manual, auto, widgets). Non-purchase subscriptions pass through untouched. -->
+<script>
+(function () {
+  'use strict';
+  var MSG = 'EXECUTION DELEGATED TO SUPER AI TRADER';
+  var PURCHASE_KEYS = { buy: 1, proposal: 1 };
+  var SAFE = { ticks:1, ticks_history:1, subscribe:1, unsubscribe:1, forget:1, ping:1,
+    authorize:1, balance:1, transaction:1, statement:1, portfolio:1, profit_table:1,
+    contracts_for:1, active_symbols:1, asset_index:1, exchange_rates:1, get_settings:1,
+    payout_currencies:1, website_status:1, sell:1, cancel:1, proposal_open_contract:1,
+    residence_list:1, landing_company:1, time:1, verify_email:1, logout:1 };
+  var SUSPICIOUS = { contract_type:1, contract_id:1, amount:1, basis:1, duration:1, symbol:1, price:1 };
+  function classify(message) {
+    if (message === null || typeof message !== 'object' || Array.isArray(message)) return null;
+    var keys = Object.keys(message).filter(function (k) { return k !== 'req_id' && k !== 'passthrough'; });
+    for (var i = 0; i < keys.length; i++) if (PURCHASE_KEYS[keys[i]]) return keys[i];
+    if (!keys.length) return null;
+    var hasSafe = keys.some(function (k) { return SAFE[k]; });
+    var hasSusp = keys.some(function (k) { return SUSPICIOUS[k]; });
+    return (hasSusp && !hasSafe) ? 'unclassified_purchase_like' : null;
+  }
+  window.__mfxPurchaseGate = { message: MSG, blocked: 0, allowed: 0, attempted: 0, lastOp: null };
+  function wrap(ws) {
+    if (!ws || ws.__mfxGated || typeof ws.send !== 'function') return ws;
+    var realSend = ws.send.bind(ws);
+    ws.send = function (data) {
+      window.__mfxPurchaseGate.attempted++;
+      var parsed = null;
+      try { parsed = (typeof data === 'string') ? JSON.parse(data) : data; } catch (e) { parsed = null; }
+      var op = classify(parsed);
+      if (op) {
+        window.__mfxPurchaseGate.blocked++;
+        window.__mfxPurchaseGate.lastOp = op;
+        try { console.warn('[MambaFX] ' + MSG + ' (blocked WS ' + op + ')'); } catch (e) {}
+        return undefined; // dropped: never reaches the Deriv WebSocket
+      }
+      window.__mfxPurchaseGate.allowed++;
+      return realSend(data);
+    };
+    ws.__mfxGated = true;
+    return ws;
+  }
+  window.__mfxInstallGate = wrap;
+  var OrigWS = window.WebSocket;
+  if (typeof OrigWS === 'function' && !OrigWS.__mfxWrapped) {
+    function GatedWS(url, protocols) {
+      var ws = (arguments.length > 1) ? new OrigWS(url, protocols) : new OrigWS(url);
+      try { wrap(ws); } catch (e) {}
+      return ws;
+    }
+    GatedWS.prototype = OrigWS.prototype;
+    GatedWS.__mfxWrapped = true;
+    try { Object.assign(GatedWS, OrigWS); } catch (e) {}
+    window.WebSocket = GatedWS;
+  }
+  try { if (window.gridWs) wrap(window.gridWs); } catch (e) {}
+})();
+</script>
 </head>
 <body>
 <div class="wrap">

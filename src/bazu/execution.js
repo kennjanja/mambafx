@@ -38,31 +38,18 @@ export function durationFields(d) { return { duration: d.n, duration_unit: d.uni
  * Only src/bazu/choke3m.js may call this. `guard` is mandatory: it runs after the proposal and immediately before the buy,
  * and must throw to cancel (the choke point uses it to re-check the cancellation token).
  */
-export async function buyRiseFall({ symbol, contractType, stake, duration, guard }) {
-  if (typeof guard !== 'function') throw new Error('buyRiseFall requires a guard (use the choke point)');
-  const acc = accountInfo();
-  const pmsg = { proposal: 1, amount: stake, basis: 'stake', contract_type: contractType, currency: acc.currency, ...durationFields(duration), underlying_symbol: symbol };
-  let proposal;
-  for (let i = 0; ; i++) {
-    try { proposal = await call(pmsg); break; } catch (e) {
-      if (i >= 3 || !/rate limit/i.test(e.message)) throw e;
-      await new Promise((r) => setTimeout(r, 1200 * (i + 1)));
-    }
-  }
-  if (!proposal?.id) throw new Error('No proposal id from Deriv');
-  guard({ proposal });
-  let buy;
-  try {
-    buy = await call({ buy: proposal.id, price: proposal.ask_price });
-  } catch (e) {
-    if (!/unknown contract proposal|proposal/i.test(e.message)) throw e;
-    // Proposal id not recognised on this socket: buy directly from parameters (still a real Deriv contract).
-    buy = await call({
-      buy: 1, price: Number(proposal.ask_price),
-      parameters: { amount: stake, basis: 'stake', contract_type: contractType, currency: acc.currency, ...durationFields(duration), underlying_symbol: symbol },
-    });
-  }
-  return { proposal, buy, isReal: acc.isReal, id: ++nextId };
+/**
+ * Phase 12 — DISABLED (fails closed).
+ *
+ * MambaFX is instruction-only now: it generates finalized signals and submits
+ * them to Super AI Trader, the SOLE execution authority. This legacy Deriv
+ * proposal->buy route has been removed so no caller can place an independent
+ * Deriv contract. It throws immediately and never opens a proposal or a buy.
+ */
+export async function buyRiseFall() {
+  const err = new Error('EXECUTION DELEGATED TO SUPER AI TRADER');
+  err.code = 'E_MFX_EXECUTION_DELEGATED';
+  throw err;
 }
 
 /**
