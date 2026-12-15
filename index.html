@@ -774,6 +774,22 @@ table.an-table tbody tr:last-child td{border-bottom:none}
   try { if (window.gridWs) wrap(window.gridWs); } catch (e) {}
 })();
 </script>
+<!-- Phase 12.1: instruction-only bridge (MambaFX finalized signal -> Super AI
+     Trader /v1/sources/MAMBAFX/instructions). Disabled unless configured. -->
+<script type="module">
+  import { initSatSignalBridge } from "./src/integration/satSignalBridge.js";
+  try {
+    var cfg = (window.__MFX_SAT_CONFIG) || {};
+    // Explicit opt-in only; never enabled implicitly. Token is never logged.
+    initSatSignalBridge({
+      baseUrl: cfg.baseUrl || "",
+      token: cfg.token || "",
+      enabled: cfg.enabled === true,
+      timeoutMs: cfg.timeoutMs || 8000,
+      dedupKey: cfg.dedupKey || "mfx_sat_dedup_v1"
+    });
+  } catch (e) { try { console.warn("[MambaFX] SAT bridge init failed"); } catch (_) {} }
+</script>
 </head>
 <body>
 <div class="wrap">
@@ -4804,6 +4820,16 @@ function handleTick(price, epoch){
     // The 5 prices that built the run = the last 5 tick prices (p1 began the run).
     const runPrices = ticks.slice(-RUN_LENGTH).map(t => t.price);
     recordSignal(runDir, runPrices, epoch);
+    // Phase 12.1: a finalized 5-tick-run signal is submitted as an instruction
+    // to Super AI Trader (sole execution authority). No-op unless enabled;
+    // never opens a Deriv WebSocket / proposal / buy.
+    try { if (window.__mfxSatBridge && typeof window.__mfxSatBridge.submitFinalizedSignal === "function") {
+      window.__mfxSatBridge.submitFinalizedSignal({ symbol: SYMBOL, direction: runDir, epoch: epoch,
+        stake: (parseFloat((document.getElementById("gridStake") || {}).value || "1") || 1),
+        currency: (document.getElementById("gridCurrency") || {}).value || "USD",
+        duration: (parseInt((document.getElementById("gridDuration") || {}).value || "5", 10) || 5),
+        durationUnit: (document.getElementById("gridDurUnit") || {}).value || "t" });
+    } } catch (_) { /* never break signal handling */ }
     if (typeof onSignalFired === "function") onSignalFired(runDir, price, epoch);
   }
 

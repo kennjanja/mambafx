@@ -97,3 +97,76 @@ node scripts/run-all-tests.mjs analysis
 node scripts/run-all-tests.mjs ldpe
 node scripts/run-all-tests.mjs integration
 ```
+
+---
+
+## Phase 12.1 — finalized-signal wiring (complete)
+
+The bridge from finalized MambaFX signals to Super AI Trader is now wired:
+
+* **Signal point:** `index.html` — right after `recordSignal(runDir, runPrices, epoch)`
+  (the `runLen === RUN_LENGTH` finalized 5-tick-run detection), before the
+  arming-gated `onSignalFired(...)`. One call per finalized signal, independent
+  of whether auto/arm is on. It is NOT wired inside `engHandleSignal` (that is
+  called from `onSignalFired` for the same event → would double-submit).
+* **Bridge module:** `src/integration/satSignalBridge.js` (loaded by a
+  `<script type="module">` in `index.html`). Reads `window.__MFX_SAT_CONFIG`
+  (default **disabled**), calls `buildSignalPayload` → `POST
+  /v1/sources/MAMBAFX/instructions` with `Authorization: Bearer <token>`,
+  persistent `localStorage` dedup (`mfx_sat_dedup_v1`), feedback correlator
+  (`applyFeedback`). No Deriv WebSocket / no buy.
+* **Dedup:** deterministic `mfx-<sha256(SOURCE|symbol|direction|epoch)[:32]>`
+  (collision-safe stable id) marked in localStorage **before** the HTTP call;
+  repeated callbacks/rendering, timeouts, and restarts (same localStorage)
+  never resubmit. Server also returns 409 for duplicates.
+* **Payload (MambaFX native field names → Super AI Trader MAMBAFX adapter):**
+  `signal_id` (→instruction_id), `run_id` (→prediction_id),
+  `contract_family=UP_DOWN`, `contract_type=CALL|PUT` (→RISE_FALL),
+  `direction=RISE|FALL`, `symbol`, `stake`, `currency`, `duration`,
+  `duration_unit`, `account_mode=DEMO`, `created_at`, `expires_at`.
+* **Feedback:** lifecycle states `VALIDATED, NOT_EXECUTED, REJECTED, EXECUTING,
+  EXECUTED, UNCERTAIN, CONTRACT_IDENTIFIED, CONTRACT_SETTLED`; correlated to
+  `instruction_id` + original `signal_id`; duplicates/out-of-order ignored;
+  VALIDATED is never EXECUTED; UNCERTAIN is never NOT_EXECUTED; feedback cannot
+  trigger a purchase.
+
+### Configuration (never commit a real token)
+
+MambaFX (browser/console before or after load, or inline `window.__MFX_SAT_CONFIG`):
+```js
+window.__MFX_SAT_CONFIG = {
+  baseUrl: "http://127.0.0.1:8765",   // Super AI Trader
+  token:   "<MAMBAFX_API_TOKEN>",     // dedicated; do NOT commit/log
+  enabled: true,                      // opt-in; default false
+  timeoutMs: 8000
+};
+```
+Env-style equivalents (documented): `SUPER_AI_TRADER_BASE_URL`,
+`MAMBAFX_API_TOKEN`, `MAMBAFX_INSTRUCTION_SUBMIT_ENABLED=1`,
+`MAMBAFX_FEEDBACK_URL` (optional). Submission is OFF unless explicitly enabled.
+
+Super AI Trader `.env`:
+```
+MAMBAFX_API_TOKEN=<same dedicated token, >=32 chars>
+MAMBAFX_INSTRUCTION_INGEST_ENABLED=1
+```
+
+PowerShell setup (placeholders only):
+```powershell
+# generate a token (do not reuse the global token)
+$tok = python -c "import secrets; print(secrets.token_urlsafe(48))"
+# Super AI Trader .env
+Add-Content C:\Users\Administrator\super-ai-trader\.env "MAMBAFX_API_TOKEN=$tok"
+Add-Content C:\Users\Administrator\super-ai-trader\.env "MAMBAFX_INSTRUCTION_INGEST_ENABLED=1"
+# restart Supervisor AI Trader, then set the SAME value in MambaFX's __MFX_SAT_CONFIG.token
+```
+
+### Verify without trading
+```bash
+# MambaFX
+node --test tests/integration/satSignalBridge.test.mjs tests/integration/satSignalBridge.e2e.test.mjs
+node --test tests/integration/satInstructionClient.test.mjs tests/integration/purchaseGate.test.mjs
+node scripts/run-all-tests.mjs analysis;  # ... bazu, ldpe, integration
+# Super AI Trader
+pytest tests/test_phase12_1_bridge_payload.py tests/test_phase12_mambafx_token.py
+```
