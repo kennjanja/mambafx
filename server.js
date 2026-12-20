@@ -197,8 +197,14 @@ const __mfxHandler = async (req, res) => {
     }
   }
 
+  // STEP 2: the Super AI Trader feedback routes are authenticated by the
+  // HMAC signature over <timestamp>.<raw body> (plus timestamp window and
+  // replay guard), NOT by an MambaFX session cookie: the caller is the SAT
+  // server, which has no browser session. They must therefore bypass the
+  // session-authentication gate below.
+  const __mfxFeedbackRoute = (reqPath === '/api/sat/feedback') || (reqPath === '/api/sat/feedback/config');
   // Phase 4.8.4: Authentication required for protected APIs
-  if (reqPath.startsWith('/api/execution/') || reqPath.startsWith('/api/phase8/') || reqPath.startsWith('/api/sat/') || reqPath === '/api/preparation' || reqPath.startsWith('/api/preparation/')) {
+  if (!__mfxFeedbackRoute && (reqPath.startsWith('/api/execution/') || reqPath.startsWith('/api/phase8/') || reqPath.startsWith('/api/sat/') || reqPath === '/api/preparation' || reqPath.startsWith('/api/preparation/'))) {
     const __auth = global.__mfxAuth;
     // Phase 4.8.5.1 (F-1): a malformed Cookie header must never produce an
     // uncontrolled 500 or crash the handler. parseCookies() throws a typed
