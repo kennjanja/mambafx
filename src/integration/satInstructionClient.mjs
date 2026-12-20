@@ -181,7 +181,57 @@ export class SatInstructionClient {
     if (!this.enabled) return { result: SUBMIT_RESULT.DISABLED };
     const built = buildInstructionPayload(signal);
     if (!built.ok) return { result: SUBMIT_RESULT.REJECTED, code: built.code, reason: built.reason };
-    const payload = built.payload;
+    return this._submitPayload(built.payload);
+  }
+
+  /**
+   * Submit a normalized STEP 2 instruction payload (built by the existing
+   * preparationInstructionAdapter + preparationOrchestrator) to the existing
+   * SAT ingestion endpoint. Same endpoint, same auth, same dedup/retry/result
+   * classes as submit(); never throws; never performs a Deriv purchase.
+   *
+   * @param {object} signal   the finalized MambaFX prediction (identity source)
+   * @param {object} payload  normalized instruction (identity + preparation_id + idempotency_key)
+   * @returns {Promise<{result:string, instruction_id?:string, http_status?:number, body?:object}>}
+   */
+  async submitPayload(signal, payload) {
+    if (!this.enabled) return { result: SUBMIT_RESULT.DISABLED };
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { result: SUBMIT_RESULT.REJECTED, code: 'invalid_payload', reason: 'payload must be an object' };
+    }
+    if (!signal || typeof signal !== 'object') {
+      return { result: SUBMIT_RESULT.REJECTED, code: 'invalid_signal', reason: 'signal must be an object' };
+    }
+    const instructionId = payload.instruction_id ? String(payload.instruction_id) : '';
+    if (!instructionId) {
+      return { result: SUBMIT_RESULT.REJECTED, code: 'instruction_id_required', reason: 'payload.instruction_id is required' };
+    }
+    const signalInstructionId = signal.instruction_id ? String(signal.instruction_id) : stableInstructionId(signal);
+    if (instructionId !== signalInstructionId) {
+      return { result: SUBMIT_RESULT.REJECTED, code: 'instruction_id_mismatch', instruction_id: instructionId };
+    }
+    const predictionId = payload.prediction_id || signal.prediction_id;
+    if (!predictionId) {
+      return { result: SUBMIT_RESULT.REJECTED, code: 'prediction_id_required', instruction_id: instructionId };
+    }
+    // Same direction/symbol identity as the finalized signal: the payload may
+    // never submit a different prediction than the one that was finalized.
+    const side = sideOfDirection(signal.direction);
+    if (!side) {
+      return { result: SUBMIT_RESULT.REJECTED, code: 'invalid_direction', instruction_id: instructionId };
+    }
+    if (String(payload.direction || '').toUpperCase() !== (side === 1 ? 'RISE' : 'FALL')) {
+      return { result: SUBMIT_RESULT.REJECTED, code: 'direction_mismatch', instruction_id: instructionId };
+    }
+    const body = {
+      ...payload,
+      instruction_id: instructionId,
+      prediction_id: String(predictionId),
+    };
+    return this._submitPayload(body);
+  }
+
+  async _submitPayload(payload) {
     const id = payload.instruction_id;
 
     await this.dedup.load();
@@ -204,6 +254,7 @@ export class SatInstructionClient {
         headers: {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer ' + this.token,
+          ...(payload.idempotency_key ? { 'Idempotency-Key': String(payload.idempotency_key) } : {}),
         },
         body: JSON.stringify(payload),
         signal: controller.signal,
@@ -231,6 +282,13 @@ export class SatInstructionClient {
     this.onEvent({ type: 'submission', instruction_id: id, result, http_status: resp.status });
     return { result, instruction_id: id, http_status: resp.status, body };
   }
+}
+
+/** Map a MambaFX direction (1/-1 or RISE/FALL/CALL/PUT) to 1/-1/0. */
+function sideOfDirection(dir) {
+  if (dir === 1 || dir === '1' || dir === 'rise' || dir === 'RISE' || dir === 'CALL') return 1;
+  if (dir === -1 || dir === '-1' || dir === 'fall' || dir === 'FALL' || dir === 'PUT') return -1;
+  return 0;
 }
 
 /** Feedback correlation: track lifecycle states per instruction_id and map back

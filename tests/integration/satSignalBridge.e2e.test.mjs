@@ -86,15 +86,20 @@ async function bootProxy(env) {
   return { base: `http://127.0.0.1:${port}`, close: () => new Promise((r) => server.close(r)), proxy };
 }
 
-test('e2e: finalized signal -> bridge (no token) -> local proxy -> real SAT -> 202', async (t) => {
+// Legacy Phase 12.1 e2e (explicit opt-in): the legacy field set is disabled
+// by default in STEP 2; the production path is `/api/sat/orchestrate`.
+test('e2e (legacy opt-in): finalized signal -> bridge -> local proxy -> real SAT -> 202', async (t) => {
   const satBase = await bootSat(t);
-  const local = await bootProxy({ SUPER_AI_TRADER_BASE_URL: satBase, MAMBAFX_API_TOKEN: 'm'.repeat(40) });
+  const local = await bootProxy({
+    SUPER_AI_TRADER_BASE_URL: satBase, MAMBAFX_API_TOKEN: 'm'.repeat(40),
+    MAMBAFX_LEGACY_SIGNAL_BRIDGE_ENABLED: '1',
+  });
   t.after(() => local.close());
 
   globalThis.localStorage = memLocalStorage();
   const dedup = new BrowserDedupStore('e2e-proxy');
   const bridge = new SatSignalBridge(
-    { baseUrl: local.base, enabled: true, dedupKey: 'e2e-proxy', timeoutMs: 5000 },
+    { baseUrl: local.base, enabled: true, dedupKey: 'e2e-proxy', timeoutMs: 5000, legacyEnabled: true },
     { dedup, fetchImpl: globalThis.fetch },
   );
   assert.equal(bridge.config.token, undefined, 'browser config has no token');
@@ -112,9 +117,27 @@ test('e2e: finalized signal -> bridge (no token) -> local proxy -> real SAT -> 2
   // duplicate via same bridge => local dedup, no new POST
   assert.equal((await bridge.submitFinalizedSignal(sig)).result, BRIDGE_RESULT.DUPLICATE);
   // restart (new bridge, same persisted dedup) => no resubmit
-  const b2 = new SatSignalBridge({ baseUrl: local.base, enabled: true, dedupKey: 'e2e-proxy', timeoutMs: 5000 },
+  const b2 = new SatSignalBridge({ baseUrl: local.base, enabled: true, dedupKey: 'e2e-proxy', timeoutMs: 5000, legacyEnabled: true },
     { dedup: new BrowserDedupStore('e2e-proxy'), fetchImpl: globalThis.fetch });
   assert.equal((await b2.submitFinalizedSignal(sig)).result, BRIDGE_RESULT.DUPLICATE);
+});
+
+test('e2e security: legacy /api/sat/instructions is disabled by default (410) and browser bridge defaults to orchestrator', async (t) => {
+  const satBase = await bootSat(t);
+  const local = await bootProxy({ SUPER_AI_TRADER_BASE_URL: satBase, MAMBAFX_API_TOKEN: 'm'.repeat(40) });
+  t.after(() => local.close());
+  const cfgResp = await fetch(local.base + '/api/sat/config', { headers: { Origin: local.base } });
+  const cfg = (await cfgResp.json()).config;
+  assert.equal(cfg.legacyBridgeEnabled, false);
+  assert.equal(cfg.step2, true);
+  // a legacy-shaped payload is rejected by the proxy with 410 before SAT
+  const legacy = await fetch(local.base + '/api/sat/instructions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-MFX-SAT-CSRF': cfg.csrfToken, Origin: local.base },
+    body: JSON.stringify({ signal_id: 'mfx-' + 'a'.repeat(32), symbol: '1HZ100V', contract_type: 'CALL', direction: 'RISE', stake: '1', currency: 'USD', duration: 5, duration_unit: 't' }),
+  });
+  assert.equal(legacy.status, 410);
+  assert.equal((await legacy.json()).error, 'legacy_bridge_disabled');
 });
 
 test('e2e security: the proxy config never exposes the SAT token to the browser', async (t) => {
@@ -131,12 +154,15 @@ test('e2e security: the proxy config never exposes the SAT token to the browser'
   assert.equal(typeof body.config.csrfToken, 'string');
 });
 
-test('e2e auth: wrong dedicated token on SAT => proxy returns AUTH_FAILED, nothing stored', async (t) => {
+test('e2e auth (legacy opt-in): wrong dedicated token on SAT => AUTH_FAILED, nothing stored', async (t) => {
   const satBase = await bootSat(t, { token: 'x'.repeat(40) }); // SAT expects a DIFFERENT token
-  const local = await bootProxy({ SUPER_AI_TRADER_BASE_URL: satBase, MAMBAFX_API_TOKEN: 'm'.repeat(40) });
+  const local = await bootProxy({
+    SUPER_AI_TRADER_BASE_URL: satBase, MAMBAFX_API_TOKEN: 'm'.repeat(40),
+    MAMBAFX_LEGACY_SIGNAL_BRIDGE_ENABLED: '1',
+  });
   t.after(() => local.close());
   globalThis.localStorage = memLocalStorage();
-  const bridge = new SatSignalBridge({ baseUrl: local.base, enabled: true, dedupKey: 'auth-proxy', timeoutMs: 5000 },
+  const bridge = new SatSignalBridge({ baseUrl: local.base, enabled: true, dedupKey: 'auth-proxy', timeoutMs: 5000, legacyEnabled: true },
     { dedup: new BrowserDedupStore('auth-proxy'), fetchImpl: globalThis.fetch });
   const r = await bridge.submitFinalizedSignal({ symbol: '1HZ100V', direction: -1, epoch: 1700000001, stake: 1, currency: 'USD', duration: 5, durationUnit: 't' });
   assert.equal(r.result, BRIDGE_RESULT.AUTH_FAILED);

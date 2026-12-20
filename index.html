@@ -783,13 +783,28 @@ table.an-table tbody tr:last-child td{border-bottom:none}
     // same-origin local MambaFX proxy (/api/sat/*); the proxy adds the SAT
     // Bearer token server-side. Enabling is decided by the server-side proxy
     // (MAMBAFX_INSTRUCTION_SUBMIT_ENABLED); the browser never holds a secret.
+    // STEP 2: the production path is the server-side preparation orchestrator
+    // (POST /api/sat/orchestrate). The Phase 12.1 legacy path
+    // (/api/sat/instructions with signal_id/run_id) is DISABLED by default; it
+    // is enabled only when the server advertises legacyBridgeEnabled.
     var cfg = (window.__MFX_SAT_CONFIG) || {};
     initSatSignalBridge({
       baseUrl: cfg.proxyBase || "",
       enabled: cfg.enabled !== false,
       timeoutMs: cfg.timeoutMs || 8000,
-      dedupKey: cfg.dedupKey || "mfx_sat_dedup_v1"
+      dedupKey: cfg.dedupKey || "mfx_sat_dedup_v1",
+      legacyEnabled: cfg.legacyEnabled === true
     });
+    // Adopt the server's advertised legacy flag (default: disabled).
+    try {
+      fetch((cfg.proxyBase || "") + "/api/sat/config", { headers: { Accept: "application/json" } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (b) {
+          if (b && b.config && window.__mfxSatBridge && window.__mfxSatBridge.config) {
+            window.__mfxSatBridge.config.legacyEnabled = b.config.legacyBridgeEnabled === true;
+          }
+        })['catch'](function () {});
+    } catch (_) {}
   } catch (e) { try { console.warn("[MambaFX] SAT bridge init failed"); } catch (_) {} }
 </script>
 </head>

@@ -69,24 +69,70 @@ srv.run_server()
 
 async function bootMfxServer(t, env) {
   const port = await freePort();
+  // Phase 4.8.4: /api/sat/* now requires authentication. Isolate data dir and
+  // capture stdout to read the one-time setup token printed to the terminal.
+  const dataDir = mkdtempSync(path.join(tmpdir(), 'mfx-live-auth-'));
+  t.after(() => { try { rmSync(dataDir, { recursive: true, force: true }); } catch {} });
+  let stdoutBuf = '';
   const child = spawn(process.execPath, ['server.js'], {
     cwd: MFX_ROOT,
     env: Object.assign({}, process.env, {
       PORT: String(port), MAMBAFX_PROXY_PORT: String(port), MAMBAFX_PROXY_HOST: '127.0.0.1',
+      MAMBAFX_DATA_DIR: dataDir, MAMBAFX_AUTH_DB: path.join(dataDir, 'auth.sqlite'),
+      MAMBAFX_PREPARATION_DB: path.join(dataDir, 'preparation.sqlite'),
       MAMBAFX_INSTRUCTION_SUBMIT_ENABLED: '1', SUPER_AI_TRADER_TIMEOUT_MS: '3000',
+      MAMBAFX_LEGACY_SIGNAL_BRIDGE_ENABLED: '1',
       SUPER_AI_TRADER_ALLOWED_HOSTS: '127.0.0.1,localhost,::1',
     }, env),
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'ignore'],
   });
+  child.stdout.on('data', (d) => { stdoutBuf += d.toString(); });
   t.after(() => { try { child.kill(); } catch {} });
   const base = `http://127.0.0.1:${port}`;
-  assert.ok(await waitUp(base + '/api/sat/config'), 'MFX server did not start');
-  return { base, child, port };
+  assert.ok(await waitUp(base + '/api/auth/session'), 'MFX server did not start');
+  let setupToken = null;
+  for (let i = 0; i < 400 && !setupToken; i++) {
+    const m = stdoutBuf.match(/\[auth\]\s+([A-Za-z0-9_-]{20,})/);
+    if (m) setupToken = m[1];
+    else await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.ok(setupToken, 'setup token not printed by server');
+  const setupRes = await fetch(base + '/api/auth/setup', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-MFX-Setup': '1', Origin: base },
+    body: JSON.stringify({ token: setupToken, username: 'admin', password: 'correct horse battery 844' }),
+  });
+  assert.equal(setupRes.status, 200, 'initial setup failed');
+  const loginRes = await fetch(base + '/api/auth/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base },
+    body: JSON.stringify({ username: 'admin', password: 'correct horse battery 844' }),
+  });
+  assert.equal(loginRes.status, 200, 'login failed');
+  const loginBody = await loginRes.json();
+  const setCookie = loginRes.headers.get('set-cookie') || '';
+  const cookie = setCookie.split(';')[0];
+  assert.ok(cookie.startsWith('mfx_session='), 'no session cookie');
+  // Patch global fetch so same-base requests carry the session cookie (and CSRF on POST).
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    if (url.startsWith(base)) {
+      const headers = new Headers(init.headers || {});
+      headers.set('cookie', cookie);
+      if ((init.method || 'GET').toUpperCase() !== 'GET') {
+        headers.set('x-mfx-csrf', loginBody.csrfToken);
+        if (!headers.has('origin')) headers.set('origin', base);
+      }
+      return origFetch(input, { ...init, headers });
+    }
+    return origFetch(input, init);
+  };
+  t.after(() => { globalThis.fetch = origFetch; });
+  return { base, child, port, cookie, csrf: loginBody.csrfToken };
 }
 
 const SIG = { symbol: '1HZ100V', direction: 1, epoch: 1710000000, stake: 1, currency: 'USD', duration: 5, durationUnit: 't' };
 const mkBridge = (base, dedupKey) => new SatSignalBridge(
-  { baseUrl: base, enabled: true, dedupKey, timeoutMs: 4000 },
+  { baseUrl: base, enabled: true, dedupKey, timeoutMs: 4000, legacyEnabled: true },
   { dedup: new BrowserDedupStore(dedupKey), fetchImpl: globalThis.fetch });
 
 test('C. synthetic finalized signal: bridge -> real MFX server.js proxy -> real SAT -> 202, non-executed, provenance', async (t) => {
@@ -122,7 +168,7 @@ test('D. duplicate: same signal twice via the real proxy -> only one instruction
     duration_unit: 't', account_mode: 'DEMO', created_at: new Date().toISOString(),
     expires_at: new Date(Date.now() + 60000).toISOString() };
   const p = await fetch(mfx.base + '/api/sat/instructions', { method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-MFX-CSRF': cfg.csrfToken, Origin: mfx.base },
+    headers: { 'Content-Type': 'application/json', 'X-MFX-SAT-CSRF': cfg.csrfToken, Origin: mfx.base },
     body: JSON.stringify(payload) });
   assert.equal(p.status, 409);
 });

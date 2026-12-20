@@ -15,11 +15,31 @@ const crypto = require('crypto');
 
 const ENDPOINT_PATH = '/v1/sources/MAMBAFX/instructions';
 const MAX_BODY_BYTES = 16 * 1024;
+// Phase 12.1 legacy browser field set (signal_id/run_id). Kept for the
+// existing bridge; the STEP 2 path below uses canonical instruction fields.
 const ALLOWED_FIELDS = new Set([
   'signal_id', 'run_id', 'contract_family', 'contract_type', 'direction',
   'symbol', 'stake', 'currency', 'duration', 'duration_unit',
   'account_mode', 'created_at', 'expires_at',
 ]);
+// STEP 2 production contract (preparationOrchestrator + satInstructionClient
+// submitPayload): the normalized instruction plus identity, provenance,
+// idempotency and the retained preparation_id.
+const STEP2_FIELDS = new Set([
+  'instruction_id', 'prediction_id', 'strategy_id', 'instruction_family',
+  'contract_family', 'contract_type', 'direction', 'barrier', 'selected_tick',
+  'symbol', 'stake', 'currency', 'duration', 'duration_unit', 'account_mode',
+  'created_at', 'expires_at', 'configuration_fingerprint', 'preparation_id',
+  'idempotency_key', 'protocol_version', 'parameters', 'sat_instruction_id',
+]);
+const STEP2_REQUIRED = [
+  'instruction_id', 'prediction_id', 'strategy_id', 'symbol', 'contract_family',
+  'contract_type', 'direction', 'stake', 'currency', 'duration', 'duration_unit',
+  'account_mode', 'created_at', 'expires_at', 'preparation_id',
+];
+const STEP2_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+const STEP2_DIRECTIONS = new Set(['RISE', 'FALL']);
+const STEP2_CONTRACT_TYPES = new Set(['RISE_FALL', 'CALL', 'PUT']);
 // Base URL host allowlist (loopback only by default; configurable via env).
 const DEFAULT_ALLOWED_HOSTS = '127.0.0.1,localhost,::1';
 
@@ -37,9 +57,56 @@ function _validateBaseUrl(raw, allowedHostsCsv) {
   return u.origin;
 }
 
+/** True when the payload uses the STEP 2 canonical instruction contract. */
+function isStep2Payload(payload) {
+  return Boolean(payload && typeof payload === 'object' && !Array.isArray(payload)
+    && (payload.instruction_id !== undefined || payload.preparation_id !== undefined));
+}
+
+/** Strict validation for the STEP 2 production contract. */
+function validateStep2Payload(payload) {
+  const keys = Object.keys(payload);
+  for (const k of keys) {
+    if (!STEP2_FIELDS.has(k)) return { ok: false, error: 'unexpected_field' };
+    const v = payload[k];
+    // Conditional fields are allowed to be omitted or omitted-as-null; if a
+    // value is present it must be a scalar string/number (never an object).
+    if (['barrier', 'selected_tick'].includes(k) && v !== undefined && v !== null
+      && !(typeof v === 'number' || (typeof v === 'string' && v.trim() !== ''))) {
+      return { ok: false, error: 'invalid_' + k };
+    }
+  }
+  for (const k of STEP2_REQUIRED) {
+    if (payload[k] === undefined || payload[k] === null || payload[k] === '') return { ok: false, error: 'missing_field:' + k };
+  }
+  for (const k of ['instruction_id', 'prediction_id', 'strategy_id', 'preparation_id']) {
+    if (typeof payload[k] !== 'string' || !STEP2_ID_RE.test(payload[k])) return { ok: false, error: 'invalid_' + k };
+  }
+  if (payload.idempotency_key !== undefined) {
+    if (typeof payload.idempotency_key !== 'string' || !STEP2_ID_RE.test(payload.idempotency_key)) {
+      return { ok: false, error: 'invalid_idempotency_key' };
+    }
+  }
+  if (String(payload.contract_family).toUpperCase() !== 'UP_DOWN') return { ok: false, error: 'unsupported_contract_family' };
+  if (!STEP2_CONTRACT_TYPES.has(String(payload.contract_type).toUpperCase())) return { ok: false, error: 'unsupported_contract_type' };
+  if (!STEP2_DIRECTIONS.has(String(payload.direction).toUpperCase())) return { ok: false, error: 'invalid_direction' };
+  if (!Number.isFinite(Number(payload.stake)) || Number(payload.stake) <= 0) return { ok: false, error: 'invalid_stake' };
+  if (!Number.isInteger(Number(payload.duration)) || Number(payload.duration) < 1) return { ok: false, error: 'invalid_duration' };
+  if (typeof payload.symbol !== 'string' || !/^(R_(10|25|50|75|100)|1HZ(10|25|50|75|100)V)$/.test(payload.symbol.toUpperCase())) {
+    return { ok: false, error: 'invalid_symbol' };
+  }
+  if (String(payload.account_mode).toUpperCase() !== 'DEMO') return { ok: false, error: 'demo_only' };
+  if (!Number.isFinite(Date.parse(payload.created_at)) || !Number.isFinite(Date.parse(payload.expires_at))) {
+    return { ok: false, error: 'invalid_timestamp' };
+  }
+  if (Date.parse(payload.expires_at) <= Date.parse(payload.created_at)) return { ok: false, error: 'invalid_expiry' };
+  return { ok: true, payload };
+}
+
 /** Validate the forwarded signal payload. Returns { ok, payload } or { ok:false, error }. */
 function validateSignal(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { ok: false, error: 'invalid_payload' };
+  if (isStep2Payload(payload)) return validateStep2Payload(payload);
   const keys = Object.keys(payload);
   for (const k of keys) if (!ALLOWED_FIELDS.has(k)) return { ok: false, error: 'unexpected_field' };
   const required = ['signal_id', 'symbol', 'contract_type', 'direction', 'stake', 'currency', 'duration', 'duration_unit'];
@@ -98,6 +165,13 @@ function createSatProxy(options = {}) {
   const token = env.MAMBAFX_API_TOKEN || '';
   const enabled = String(env.MAMBAFX_INSTRUCTION_SUBMIT_ENABLED || '').trim() === '1';
   const timeoutMs = Math.max(500, Math.min(60000, Number(env.SUPER_AI_TRADER_TIMEOUT_MS || 8000) || 8000));
+  // STEP 2: the legacy 12.1 browser bridge (signal_id/run_id field set) has
+  // no default-on path anymore: the production browser path is the
+  // orchestrator (POST /api/sat/orchestrate). The legacy `/api/sat/instructions`
+  // field set stays reachable ONLY when the operator explicitly opts in
+  // (MAMBAFX_LEGACY_SIGNAL_BRIDGE_ENABLED=1) or the legacy bridge explicitly
+  // passes its own legacy-enabled flag (config.legacyEnabled). Default = off.
+  const legacyBridgeAllowed = String(env.MAMBAFX_LEGACY_SIGNAL_BRIDGE_ENABLED || '').trim() === '1';
   const localOrigins = new Set(['http://127.0.0.1', 'http://localhost', 'http://[::1]']);
   const allowedPorts = env.MAMBAFX_PROXY_PORT ? String(env.MAMBAFX_PROXY_PORT) : null;
 
@@ -114,9 +188,12 @@ function createSatProxy(options = {}) {
     // non-secret only — NEVER the token or the SAT URL path
     enabled,
     proxyEndpoint: '/api/sat/instructions',
-    csrfHeader: 'X-MFX-CSRF',
+    orchestrateEndpoint: '/api/sat/orchestrate',
+    csrfHeader: 'X-MFX-SAT-CSRF',
     csrfToken,
     configured: Boolean(satOrigin && token && enabled),
+    step2: true,
+    legacyBridgeEnabled: legacyBridgeAllowed,
   });
 
   async function handleSatConfig(req, res) {
@@ -126,18 +203,22 @@ function createSatProxy(options = {}) {
     res.end(JSON.stringify({ ok: true, config: publicConfig() }));
   }
 
-  async function handleInstructions(req, res) {
+  function _checkLocal(req, res) {
     // 1) local authentication: same-origin + CSRF header
-    if (!sameOrigin(req)) { res.writeHead(403, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: 'forbidden' })); return; }
-    const csrf = req.headers['x-mfx-csrf'];
+    if (!sameOrigin(req)) { res.writeHead(403, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: 'forbidden' })); return false; }
+    const csrf = req.headers['x-mfx-sat-csrf'];
     if (typeof csrf !== 'string' || csrf.length !== csrfToken.length ||
       !crypto.timingSafeEqual(Buffer.from(csrf), Buffer.from(csrfToken))) {
-      res.writeHead(403, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: 'csrf_failed' })); return;
+      res.writeHead(403, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: 'csrf_failed' })); return false;
     }
     // 2) explicitly enabled (default OFF)
-    if (!enabled) { res.writeHead(503, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: 'submission_disabled' })); return; }
+    if (!enabled) { res.writeHead(503, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: 'submission_disabled' })); return false; }
     // 3) server-side config present & safe
-    if (!satOrigin || !token) { res.writeHead(503, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: 'proxy_not_configured' })); return; }
+    if (!satOrigin || !token) { res.writeHead(503, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: 'proxy_not_configured' })); return false; }
+    return true;
+  }
+
+  async function _readAndValidate(req, res) {
     // 4) body size + JSON + schema
     let payload;
     try { payload = await readJsonBody(req, MAX_BODY_BYTES); }
@@ -146,10 +227,14 @@ function createSatProxy(options = {}) {
       res.writeHead(code, { 'Content-Type': 'application/json', 'Connection': 'close' });
       res.end(JSON.stringify({ ok: false, error: e.code || 'invalid_json' }));
       try { req.resume(); } catch (_) {}
-      return;
+      return null;
     }
     const v = validateSignal(payload);
-    if (!v.ok) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: v.error })); return; }
+    if (!v.ok) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: v.error })); return null; }
+    return v.payload;
+  }
+
+  async function _forwardToSat(payload, res) {
     // 5) forward server-side to the FIXED validated SAT origin only
     const target = satOrigin + ENDPOINT_PATH;
     const controller = new AbortController();
@@ -158,8 +243,12 @@ function createSatProxy(options = {}) {
     try {
       satResp = await fetchImpl(target, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-        body: JSON.stringify(v.payload),
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + token,
+          ...(payload && payload.idempotency_key ? { 'Idempotency-Key': String(payload.idempotency_key) } : {}),
+        },
+        body: JSON.stringify(payload),
         signal: controller.signal,
       });
     } catch (err) {
@@ -176,7 +265,7 @@ function createSatProxy(options = {}) {
     // 6) sanitized response: never echo Authorization or credentials
     const safe = { ok: satResp.status === 202, http_status: satResp.status };
     if (body && typeof body === 'object') {
-      for (const k of ['instruction_id', 'prediction_id', 'source_id', 'state', 'execution_status', 'error', 'code']) {
+      for (const k of ['instruction_id', 'prediction_id', 'source_id', 'state', 'execution_status', 'error', 'code', 'preparation_id', 'idempotency_key']) {
         if (body[k] !== undefined) safe[k] = body[k];
       }
     }
@@ -184,14 +273,111 @@ function createSatProxy(options = {}) {
     res.end(JSON.stringify(safe));
   }
 
+  async function handleInstructions(req, res) {
+    if (!_checkLocal(req, res)) return;
+    // Body size + JSON + schema first (so malformed/oversized requests keep
+    // their 400/413 semantics), then the legacy-gate decision.
+    let payload;
+    try { payload = await readJsonBody(req, MAX_BODY_BYTES); }
+    catch (e) {
+      const code = e.code === 'payload_too_large' ? 413 : 400;
+      res.writeHead(code, { 'Content-Type': 'application/json', 'Connection': 'close' });
+      res.end(JSON.stringify({ ok: false, error: e.code || 'invalid_json' }));
+      try { req.resume(); } catch (_) {}
+      return;
+    }
+    // Legacy bridge path (signal_id / run_id): disabled by default; the
+    // production path is the orchestrator STEP 2 contract below. Responses
+    // for the legacy field shape are kept identical to the historical
+    // contract when the gate is open; when closed the legacy shape is
+    // rejected with 410 and the caller is pointed at /api/sat/orchestrate.
+    if (!legacyBridgeAllowed) {
+      const v = validateSignal(payload);
+      if (!v.ok) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: v.error })); return; }
+      res.writeHead(410, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'legacy_bridge_disabled', use: '/api/sat/orchestrate' }));
+      return;
+    }
+    const v = validateSignal(payload);
+    if (!v.ok) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: v.error })); return; }
+    await _forwardToSat(v.payload, res);
+  }
+
+  async function handleOrchestrate(req, res) {
+    // STEP 2 production path: the browser posts a finalized MAMBAFX prediction
+    // (not a pre-built payload). The local server runs the orchestrator
+    // (validation -> adapter -> PreparationManager -> preparation_id retained)
+    // and only then submits the normalized instruction to SAT through the
+    // existing instruction endpoint. The legacy field set is not accepted here.
+    if (!_checkLocal(req, res)) return;
+    let prediction;
+    try { prediction = await readJsonBody(req, MAX_BODY_BYTES); }
+    catch (e) {
+      const code = e.code === 'payload_too_large' ? 413 : 400;
+      res.writeHead(code, { 'Content-Type': 'application/json', 'Connection': 'close' });
+      res.end(JSON.stringify({ ok: false, error: e.code || 'invalid_json' }));
+      try { req.resume(); } catch (_) {}
+      return;
+    }
+    if (!prediction || typeof prediction !== 'object' || Array.isArray(prediction)) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'invalid_prediction' })); return;
+    }
+    // A legacy payload shape (signal_id/run_id without canonical identity) is
+    // explicitly rejected on the STEP 2 route.
+    if (prediction.signal_id !== undefined || prediction.run_id !== undefined) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'legacy_payload_not_accepted' })); return;
+    }
+    const orch = global.__mfxOrchestrator;
+    if (!orch || typeof orch.prepareAndSubmit !== 'function') {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'orchestrator_unavailable' })); return;
+    }
+    let result;
+    try { result = await orch.prepareAndSubmit(prediction); }
+    catch (e) {
+      log('orchestrator error:', (e && e.code) || 'unexpected');
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'orchestrator_error' })); return;
+    }
+    // Sanitize: never echo secrets. Only orchestration status is returned.
+    const statusMap = {
+      sat_submitted: 202, duplicate_prediction: 409, preparation_in_progress: 409,
+      invalid_prediction: 400, provenance_mismatch: 400, instruction_id_mismatch: 400,
+    };
+    const code = String(result.code || result.sat_result || '');
+    const httpStatus = result.ok ? 202 : (statusMap[code] || 422);
+    const safe = {
+      ok: Boolean(result.ok), http_status: httpStatus,
+      instruction_id: result.instruction_id || null,
+      prediction_id: result.prediction_id || null,
+      preparation_id: result.preparation_id || null,
+      idempotency_key: result.idempotency_key || null,
+      configuration_fingerprint: result.configuration_fingerprint || null,
+      preparation_status: result.preparation_status || null,
+      sat_segment: result.sat_segment || null,
+      sat_result: result.sat_result || null,
+      code: result.code || null,
+      error: result.error || null,
+      terminal: result.terminal === true,
+    };
+    res.writeHead(httpStatus, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(safe));
+  }
+
   async function handle(req, res) {
     const reqPath = (req.url || '').split('?')[0];
     if (req.method === 'GET' && reqPath === '/api/sat/config') return handleSatConfig(req, res);
     if (req.method === 'POST' && reqPath === '/api/sat/instructions') return handleInstructions(req, res);
+    if (req.method === 'POST' && reqPath === '/api/sat/orchestrate') return handleOrchestrate(req, res);
     return false;
   }
 
-  return { handle, csrfToken, config: publicConfig(), satOrigin, enabled, hasToken: Boolean(token) };
+  return { handle, csrfToken, config: publicConfig(), satOrigin, enabled, hasToken: Boolean(token), legacyBridgeAllowed };
 }
 
-module.exports = { createSatProxy, validateSignal, MAX_BODY_BYTES, ENDPOINT_PATH, DEFAULT_ALLOWED_HOSTS };
+module.exports = {
+  createSatProxy, validateSignal, MAX_BODY_BYTES, ENDPOINT_PATH, DEFAULT_ALLOWED_HOSTS,
+  STEP2_FIELDS, STEP2_REQUIRED,
+};

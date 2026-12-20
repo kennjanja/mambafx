@@ -33,10 +33,17 @@ function makeBridge(over = {}, fetchImpl) {
   const dedup = new BrowserDedupStore(over.dedupKey || 'k');
   const cfg = Object.assign({ baseUrl: 'http://127.0.0.1:8765', enabled: true, dedupKey: 'k' }, over);
   // Phase 13.1: the browser bridge cfg never carries a token.
+  // STEP 2: the production path is the orchestrator route (default). Tests
+  // that exercise the legacy 12.1 payload path opt in explicitly.
   return new SatSignalBridge(cfg, { fetchImpl: fetchImpl || mockFetch(202, { instruction_id: 'x' }), dedup });
 }
 
-const PROXY_CFG = { enabled: true, proxyEndpoint: '/api/sat/instructions', csrfHeader: 'X-MFX-CSRF', csrfToken: 'csrf-abc', configured: true };
+// STEP 2 default: the browser posts finalized predictions to the local
+// orchestrator route; the server does preparation + SAT submission.
+const PROXY_CFG = {
+  enabled: true, proxyEndpoint: '/api/sat/instructions', orchestrateEndpoint: '/api/sat/orchestrate',
+  csrfHeader: 'X-MFX-SAT-CSRF', csrfToken: 'csrf-abc', configured: true, step2: true, legacyBridgeEnabled: false,
+};
 function mockFetch(status, body = {}, cfg = PROXY_CFG) {
   const calls = [];
   const fn = async (url, init) => {
@@ -47,7 +54,7 @@ function mockFetch(status, body = {}, cfg = PROXY_CFG) {
     return { status, json: async () => body };
   };
   fn.calls = calls;
-  fn.submissions = () => calls.filter((c) => String(c.url).includes('/api/sat/instructions'));
+  fn.submissions = () => calls.filter((c) => String(c.url).includes('/api/sat/orchestrate') || String(c.url).includes('/api/sat/instructions'));
   return fn;
 }
 
@@ -70,9 +77,16 @@ test('2. a valid signal creates exactly one instruction (POST once to the local 
   assert.equal(r.result, BRIDGE_RESULT.ACCEPTED);
   const subs = fetchImpl.submissions();
   assert.equal(subs.length, 1);
-  assert.equal(subs[0].url, 'http://127.0.0.1:8765/api/sat/instructions');
+  assert.equal(subs[0].url, 'http://127.0.0.1:8765/api/sat/orchestrate');
+  // STEP 2: the browser sends a finalized prediction, not a pre-built payload
+  const sent = JSON.parse(subs[0].init.body);
+  assert.equal(sent.source, 'MAMBAFX');
+  assert.equal(sent.finalized, true);
+  assert.equal(sent.prediction_id !== undefined, true);
+  assert.equal(sent.signal_id, undefined, 'legacy field names are never sent by default');
+  assert.equal(sent.preparation_id, undefined, 'the client never invents a preparation_id');
   // browser sends the CSRF header, NOT a token / Authorization header
-  assert.equal(subs[0].init.headers['X-MFX-CSRF'], 'csrf-abc');
+  assert.equal(subs[0].init.headers['X-MFX-SAT-CSRF'], 'csrf-abc');
   assert.equal(subs[0].init.headers.Authorization, undefined);
   assert.equal(subs[0].init.headers.authorization, undefined);
 });
@@ -245,4 +259,64 @@ test('index.html wires the bridge at the finalized 5-tick-run signal point', () 
   const armingCall = INDEX.indexOf('onSignalFired(runDir, price, epoch)', idx);
   assert.ok(idx > 0 && hook > idx && armingCall > hook, 'hook sits between recordSignal and onSignalFired');
   assert.ok(INDEX.includes('src/integration/satSignalBridge.js'));
+  // STEP 2: index.html starts the bridge with the legacy path disabled unless
+  // the server advertises legacyBridgeEnabled.
+  assert.ok(INDEX.includes('legacyEnabled: cfg.legacyEnabled === true'));
+  assert.ok(INDEX.includes('legacyBridgeEnabled === true'));
+});
+
+// ---------------------------------------------------------------------------
+// STEP 2: production path goes through the server-side orchestrator
+// ---------------------------------------------------------------------------
+
+test('STEP 2: submitPrediction posts the finalized prediction to /api/sat/orchestrate', async () => {
+  const fetchImpl = mockFetch(202, { ok: true, instruction_id: 'mfxp-1', prediction_id: 'p1', preparation_id: 'prep-1', sat_result: 'ACCEPTED', idempotency_key: 'mfx-idem-1' });
+  const b = makeBridge({}, fetchImpl);
+  const prediction = {
+    source: 'MAMBAFX', finalized: true, prediction_id: 'p1', strategy_id: 'MAMBAFX_5TICK_RUN',
+    instruction_id: 'mfxp-1', symbol: '1HZ100V', direction: 'RISE', contract_family: 'UP_DOWN',
+    contract_type: 'RISE_FALL', stake: 2, currency: 'USD', duration: 5, duration_unit: 't',
+    account_mode: 'DEMO', created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60000).toISOString(),
+  };
+  const r = await b.submitPrediction(prediction);
+  assert.equal(r.result, BRIDGE_RESULT.ACCEPTED);
+  assert.equal(r.preparation_id, 'prep-1');
+  assert.equal(r.sat_result, 'ACCEPTED');
+  const subs = fetchImpl.submissions();
+  assert.equal(subs.length, 1);
+  assert.equal(subs[0].url, 'http://127.0.0.1:8765/api/sat/orchestrate');
+  assert.equal(subs[0].init.headers.Authorization, undefined);
+});
+
+test('STEP 2: legacy payload path is disabled by default (no /api/sat/instructions call)', async () => {
+  const fetchImpl = mockFetch(202, {});
+  const b = makeBridge({}, fetchImpl);
+  const r = await b.submitLegacySignal(SIG);
+  assert.equal(r.result, BRIDGE_RESULT.DISABLED);
+  assert.equal(r.code, 'legacy_bridge_disabled');
+  assert.equal(fetchImpl.submissions().length, 0);
+});
+
+test('STEP 2: submitFinalizedSignal routes to the orchestrator by default (no legacy signal_id payload)', async () => {
+  const fetchImpl = mockFetch(202, { ok: true, instruction_id: 'mfxp-1', preparation_id: 'prep-1', sat_result: 'ACCEPTED' });
+  const b = makeBridge({}, fetchImpl);
+  const r = await b.submitFinalizedSignal(SIG);
+  assert.equal(r.result, BRIDGE_RESULT.ACCEPTED);
+  const subs = fetchImpl.submissions();
+  assert.equal(subs.length, 1);
+  assert.equal(subs[0].url, 'http://127.0.0.1:8765/api/sat/orchestrate');
+  const sent = JSON.parse(subs[0].init.body);
+  assert.equal(sent.source, 'MAMBAFX');
+  assert.equal(sent.finalized, true);
+  assert.equal(sent.direction, 'RISE');
+  assert.equal(sent.contract_family, 'UP_DOWN');
+  assert.equal(sent.contract_type, 'RISE_FALL');
+});
+
+test('STEP 2: legacy path only runs with explicit legacyEnabled opt-in', async () => {
+  const fetchImpl = mockFetch(202, { instruction_id: 'x' });
+  const b = makeBridge({ legacyEnabled: true }, fetchImpl);
+  const r = await b.submitLegacySignal(SIG);
+  assert.equal(r.result, BRIDGE_RESULT.ACCEPTED);
+  assert.equal(fetchImpl.submissions()[0].url, 'http://127.0.0.1:8765/api/sat/instructions');
 });
