@@ -239,8 +239,14 @@ test('validatePrediction enforces finalized, source, STEP 2 family/type and expi
   assert.equal(validatePrediction(finalizedPrediction(), { nowMs: NOW }).ok, true);
   assert.equal(validatePrediction({ ...finalizedPrediction(), finalized: false }, { nowMs: NOW }).ok, false);
   assert.equal(validatePrediction({ ...finalizedPrediction(), source: 'OTHER' }, { nowMs: NOW }).ok, false);
+  // Stage 2F: DIGITS/HIGH_LOW are now supported families, but only with their
+  // strict family-specific parameters (a DIGITS prediction with no valid digit
+  // and an UP_DOWN type still fail closed).
   assert.equal(validatePrediction({ ...finalizedPrediction(), contract_family: 'DIGITS' }, { nowMs: NOW }).ok, false);
   assert.equal(validatePrediction({ ...finalizedPrediction(), contract_type: 'DIGIT_MATCH' }, { nowMs: NOW }).ok, false);
+  assert.equal(validatePrediction({ ...finalizedPrediction(), contract_family: 'TURBO', contract_type: 'TOUCH' }, { nowMs: NOW }).ok, false);
+  assert.equal(validatePrediction(finalizedPrediction({ contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', direction: null, duration: 1, barrier: 5 }), { nowMs: NOW }).ok, true);
+  assert.equal(validatePrediction(finalizedPrediction({ contract_family: 'HIGH_LOW', contract_type: 'HIGH_LOW_TICKS', direction: 'HIGH', duration: 5, selected_tick: 2, symbol: '1HZ100V' }), { nowMs: NOW }).ok, true);
   assert.equal(validatePrediction({ ...finalizedPrediction(), direction: 'SIDEWAYS' }, { nowMs: NOW }).ok, false);
   assert.equal(validatePrediction({ ...finalizedPrediction(), expires_at: iso(NOW - 1) }, { nowMs: NOW }).ok, false);
   assert.equal(validatePrediction({ ...finalizedPrediction(), stake: 0 }, { nowMs: NOW }).ok, false);
@@ -499,7 +505,8 @@ test('expired prediction and adapter rejection are rejected before preparation/n
   assert.equal(notFinal.ok, false);
   assert.equal(notFinal.code, 'invalid_prediction');
 
-  const digits = await orch.prepareAndSubmit(finalizedPrediction({ contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', direction: 'RISE' }));
+  // DIGITS with a contradictory direction is still rejected before any network.
+  const digits = await orch.prepareAndSubmit(finalizedPrediction({ contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', direction: 'RISE', duration: 1, barrier: 5 }));
   assert.equal(digits.ok, false);
   assert.equal(requests.length, 0);
 });

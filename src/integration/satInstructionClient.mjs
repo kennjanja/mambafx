@@ -214,20 +214,49 @@ export class SatInstructionClient {
     if (!predictionId) {
       return { result: SUBMIT_RESULT.REJECTED, code: 'prediction_id_required', instruction_id: instructionId };
     }
-    // Same direction/symbol identity as the finalized signal: the payload may
-    // never submit a different prediction than the one that was finalized.
-    const side = sideOfDirection(signal.direction);
-    if (!side) {
-      return { result: SUBMIT_RESULT.REJECTED, code: 'invalid_direction', instruction_id: instructionId };
-    }
-    if (String(payload.direction || '').toUpperCase() !== (side === 1 ? 'RISE' : 'FALL')) {
-      return { result: SUBMIT_RESULT.REJECTED, code: 'direction_mismatch', instruction_id: instructionId };
+    // Family-aware direction identity (MambaFX <-> SAT STEP 2 parity):
+    //   UP_DOWN   RISE/FALL
+    //   HIGH_LOW  HIGH/LOW
+    //   DIGITS    no direction (absent/empty)
+    const family = String(payload.contract_family || signal.contract_family || '').trim().toUpperCase();
+    if (family === 'DIGITS') {
+      if (String(payload.direction || '').trim() !== '') {
+        return { result: SUBMIT_RESULT.REJECTED, code: 'invalid_direction', instruction_id: instructionId };
+      }
+    } else if (family === 'HIGH_LOW') {
+      const dir = String(payload.direction || '').trim().toUpperCase();
+      if (!['HIGH', 'LOW'].includes(dir) || (signal.direction && String(signal.direction).trim().toUpperCase() !== dir)) {
+        return { result: SUBMIT_RESULT.REJECTED, code: 'direction_mismatch', instruction_id: instructionId };
+      }
+    } else {
+      // UP_DOWN (default / legacy): same direction identity as the signal.
+      const side = sideOfDirection(signal.direction);
+      if (!side) {
+        return { result: SUBMIT_RESULT.REJECTED, code: 'invalid_direction', instruction_id: instructionId };
+      }
+      if (String(payload.direction || '').toUpperCase() !== (side === 1 ? 'RISE' : 'FALL')) {
+        return { result: SUBMIT_RESULT.REJECTED, code: 'direction_mismatch', instruction_id: instructionId };
+      }
     }
     const body = {
       ...payload,
       instruction_id: instructionId,
       prediction_id: String(predictionId),
     };
+    // SAT STEP 2 DIGIT_MATCH expects parameters.target_digit and rejects a
+    // top-level barrier. Map a barrier/digit field into parameters without
+    // inventing a value.
+    if (family === 'DIGITS' || String(payload.contract_type || '').toUpperCase() === 'DIGIT_MATCH') {
+      const params = (payload.parameters && typeof payload.parameters === 'object') ? { ...payload.parameters } : {};
+      if (params.target_digit === undefined) {
+        const b = payload.barrier !== undefined && payload.barrier !== null ? payload.barrier : signal.barrier;
+        if (b !== undefined && b !== null) params.target_digit = b;
+      }
+      delete body.barrier;
+      // SAT Step 2 rejects barrier/selected_tick KEYS (even null) for DIGIT_MATCH.
+      delete body.selected_tick;
+      body.parameters = params;
+    }
     return this._submitPayload(body);
   }
 

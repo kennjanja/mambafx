@@ -32,7 +32,32 @@ import { computeConfigurationFingerprint } from '../preparation/fingerprint/conf
 export const ORCHESTRATOR_SCHEMA_VERSION = 1;
 
 /** Prediction fields that must be present for a finalized prediction. */
-const REQUIRED_STRING_FIELDS = Object.freeze(['prediction_id', 'strategy_id', 'symbol', 'direction']);
+const REQUIRED_STRING_FIELDS = Object.freeze(['prediction_id', 'strategy_id', 'symbol']);
+
+/**
+ * Accepted STEP 2 contract families (MambaFX <-> SAT compatibility):
+ *   UP_DOWN  -> RISE_FALL        direction RISE/FALL (CALL/PUT normalized)
+ *   DIGITS   -> DIGIT_MATCH      strict integer barrier 0-9, 1 tick, no direction
+ *   HIGH_LOW -> HIGH_LOW_TICKS   direction HIGH/LOW, selected_tick 1-5, 5 ticks
+ * A legacy prediction with no family/type is treated as UP_DOWN.
+ */
+const SUPPORTED_STEP2_FAMILIES = Object.freeze({
+  UP_DOWN: Object.freeze({
+    types: Object.freeze(['RISE_FALL', 'CALL', 'PUT']),
+    directions: Object.freeze(['RISE', 'FALL', 'CALL', 'PUT']),
+    requiresDirection: true, requiresTick: false, requiresDigit: false,
+  }),
+  DIGITS: Object.freeze({
+    types: Object.freeze(['DIGIT_MATCH']),
+    directions: Object.freeze(['', 'MATCH']),
+    requiresDirection: false, requiresTick: false, requiresDigit: true,
+  }),
+  HIGH_LOW: Object.freeze({
+    types: Object.freeze(['HIGH_LOW_TICKS']),
+    directions: Object.freeze(['HIGH', 'LOW']),
+    requiresDirection: true, requiresTick: true, requiresDigit: false,
+  }),
+});
 
 /** Fields the PreparationManager instruction contract does not accept. */
 const UNSUPPORTED_ADAPTER_FIELDS = Object.freeze(['original', 'adapted_at', 'source_id', 'schema_version']);
@@ -106,7 +131,13 @@ function isValidIso(value) {
 export function canonicalConfiguration(config) {
   const src = isPlainObject(config) ? config : {};
   const out = {};
+  // SAT STEP 2 fingerprint parity: DIGIT_MATCH carries its target digit in
+  // parameters.target_digit and has NO barrier field, so barrier must not be
+  // part of the DIGITS material configuration (SAT's accepted canonicalisation
+  // omits it). UP_DOWN/HIGH_LOW keep their existing material fields.
+  const familyForFp = String(src.contract_family || 'UP_DOWN').trim().toUpperCase();
   for (const field of [...FINGERPRINT_FIELDS].sort()) {
+    if (field === 'barrier' && familyForFp === 'DIGITS') continue;
     let value = src[field];
     if (value === undefined || value === null || value === '') continue;
     if (typeof value === 'string') {
@@ -164,14 +195,57 @@ export function validatePrediction(prediction, options = {}) {
   if (prediction.source !== 'MAMBAFX' && options.requireSource !== false) {
     errors.push('prediction source must be MAMBAFX');
   }
-  if (prediction.direction && !['RISE', 'FALL'].includes(String(prediction.direction).trim().toUpperCase())) {
-    errors.push('direction must be RISE or FALL');
+  // ---- Family-aware STEP 2 contract validation (MambaFX <-> SAT parity). ----
+  const family = prediction.contract_family !== undefined && prediction.contract_family !== null
+    ? String(prediction.contract_family).trim().toUpperCase() : '';
+  const contractType = prediction.contract_type !== undefined && prediction.contract_type !== null
+    ? String(prediction.contract_type).trim().toUpperCase() : '';
+  const rawDirection = prediction.direction !== undefined && prediction.direction !== null
+    ? String(prediction.direction).trim().toUpperCase() : '';
+  const effectiveFamily = family || 'UP_DOWN';
+  const famRules = SUPPORTED_STEP2_FAMILIES[effectiveFamily];
+  if (!famRules) {
+    errors.push(`unsupported contract_family: ${effectiveFamily}`);
+  } else {
+    if (contractType && !famRules.types.includes(contractType)) {
+      errors.push(`contract_type ${contractType} is not valid for ${effectiveFamily}`);
+    }
+    if (famRules.requiresDirection) {
+      if (!rawDirection) {
+        errors.push(`${effectiveFamily} requires a direction`);
+      } else if (!famRules.directions.includes(rawDirection)) {
+        errors.push(`direction must be one of ${famRules.directions.join('/')} for ${effectiveFamily}`);
+      }
+    } else if (rawDirection && !famRules.directions.includes(rawDirection)) {
+      errors.push(`direction must be absent/empty for ${effectiveFamily}`);
+    }
+    if (famRules.requiresDigit) {
+      const params = prediction.parameters && typeof prediction.parameters === 'object' ? prediction.parameters : {};
+      const targetDigit = prediction.barrier !== undefined && prediction.barrier !== null
+        ? prediction.barrier : params.target_digit;
+      if (typeof targetDigit !== 'number' || !Number.isInteger(targetDigit) || targetDigit < 0 || targetDigit > 9) {
+        errors.push('DIGIT_MATCH requires a strict integer barrier/target_digit from 0 to 9');
+      }
+      if (prediction.selected_tick !== undefined && prediction.selected_tick !== null) {
+        errors.push('selected_tick is not valid for DIGIT_MATCH');
+      }
+    }
+    if (famRules.requiresTick) {
+      const tick = prediction.selected_tick;
+      if (typeof tick !== 'number' || !Number.isInteger(tick) || tick < 1 || tick > 5) {
+        errors.push('HIGH_LOW_TICKS requires a strict integer selected_tick from 1 to 5');
+      }
+    }
   }
-  if (prediction.contract_family && String(prediction.contract_family).toUpperCase() !== 'UP_DOWN') {
-    errors.push('only the UP_DOWN (Rise/Fall) family is supported in STEP 2');
+  if (effectiveFamily === 'DIGITS' && prediction.duration !== undefined) {
+    if (Number(prediction.duration) !== 1 || String(prediction.duration_unit || 't').toLowerCase() !== 't') {
+      errors.push('DIGIT_MATCH requires exactly one tick (duration 1, unit t)');
+    }
   }
-  if (prediction.contract_type && !['RISE_FALL', 'CALL', 'PUT'].includes(String(prediction.contract_type).toUpperCase())) {
-    errors.push('contract_type must be RISE_FALL (CALL/PUT) in STEP 2');
+  if (effectiveFamily === 'HIGH_LOW' && prediction.duration !== undefined) {
+    if (Number(prediction.duration) !== 5 || String(prediction.duration_unit || 't').toLowerCase() !== 't') {
+      errors.push('HIGH_LOW_TICKS requires exactly five ticks (duration 5, unit t)');
+    }
   }
   if (prediction.stake !== undefined && !(Number.isFinite(Number(prediction.stake)) && Number(prediction.stake) > 0)) {
     errors.push('stake must be a positive number');

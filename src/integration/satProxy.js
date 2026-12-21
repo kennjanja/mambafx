@@ -40,6 +40,15 @@ const STEP2_REQUIRED = [
 const STEP2_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const STEP2_DIRECTIONS = new Set(['RISE', 'FALL']);
 const STEP2_CONTRACT_TYPES = new Set(['RISE_FALL', 'CALL', 'PUT']);
+// Family-aware STEP 2 compatibility (MambaFX <-> SAT):
+//   UP_DOWN  -> RISE_FALL/CALL/PUT, direction RISE/FALL
+//   DIGITS   -> DIGIT_MATCH, strict integer target_digit 0-9, 1 tick, no direction
+//   HIGH_LOW -> HIGH_LOW_TICKS, direction HIGH/LOW, selected_tick 1-5, 5 ticks
+const STEP2_FAMILY_RULES = {
+  UP_DOWN: { types: ['RISE_FALL', 'CALL', 'PUT'], direction: ['RISE', 'FALL'], needsDirection: true },
+  DIGITS: { types: ['DIGIT_MATCH'], direction: ['', 'MATCH'], needsDirection: false },
+  HIGH_LOW: { types: ['HIGH_LOW_TICKS'], direction: ['HIGH', 'LOW'], needsDirection: true },
+};
 // Base URL host allowlist (loopback only by default; configurable via env).
 const DEFAULT_ALLOWED_HOSTS = '127.0.0.1,localhost,::1';
 
@@ -76,7 +85,11 @@ function validateStep2Payload(payload) {
       return { ok: false, error: 'invalid_' + k };
     }
   }
+  // DIGIT_MATCH has no directional prediction: direction may be absent/None/
+  // empty for that family only (every other family still requires it).
+  const familyKey = String(payload.contract_family || '').toUpperCase();
   for (const k of STEP2_REQUIRED) {
+    if (k === 'direction' && familyKey === 'DIGITS') continue;
     if (payload[k] === undefined || payload[k] === null || payload[k] === '') return { ok: false, error: 'missing_field:' + k };
   }
   for (const k of ['instruction_id', 'prediction_id', 'strategy_id', 'preparation_id']) {
@@ -87,9 +100,43 @@ function validateStep2Payload(payload) {
       return { ok: false, error: 'invalid_idempotency_key' };
     }
   }
-  if (String(payload.contract_family).toUpperCase() !== 'UP_DOWN') return { ok: false, error: 'unsupported_contract_family' };
-  if (!STEP2_CONTRACT_TYPES.has(String(payload.contract_type).toUpperCase())) return { ok: false, error: 'unsupported_contract_type' };
-  if (!STEP2_DIRECTIONS.has(String(payload.direction).toUpperCase())) return { ok: false, error: 'invalid_direction' };
+  const family = String(payload.contract_family).toUpperCase();
+  const familyRules = STEP2_FAMILY_RULES[family];
+  if (!familyRules) return { ok: false, error: 'unsupported_contract_family' };
+  if (!familyRules.types.includes(String(payload.contract_type).toUpperCase())) {
+    return { ok: false, error: 'unsupported_contract_type' };
+  }
+  const direction = payload.direction === undefined || payload.direction === null
+    ? '' : String(payload.direction).toUpperCase();
+  if (familyRules.needsDirection) {
+    if (!familyRules.direction.includes(direction)) {
+      return { ok: false, error: 'invalid_direction' };
+    }
+  } else if (direction !== '' && !familyRules.direction.includes(direction)) {
+    return { ok: false, error: 'invalid_direction' };
+  }
+  // Family-specific identity evidence (strict, matching SAT Step 2).
+  if (family === 'DIGITS') {
+    const params = payload.parameters && typeof payload.parameters === 'object' ? payload.parameters : {};
+    const digit = payload.barrier !== undefined && payload.barrier !== null ? payload.barrier : params.target_digit;
+    if (typeof digit !== 'number' || !Number.isInteger(digit) || digit < 0 || digit > 9) {
+      return { ok: false, error: 'invalid_target_digit' };
+    }
+    if (payload.selected_tick !== undefined && payload.selected_tick !== null) {
+      return { ok: false, error: 'unsupported_field_value' };
+    }
+    if (Number(payload.duration) !== 1 || String(payload.duration_unit || 't').toLowerCase() !== 't') {
+      return { ok: false, error: 'invalid_duration' };
+    }
+  } else if (family === 'HIGH_LOW') {
+    const tick = payload.selected_tick;
+    if (typeof tick !== 'number' || !Number.isInteger(tick) || tick < 1 || tick > 5) {
+      return { ok: false, error: 'invalid_selected_tick' };
+    }
+    if (Number(payload.duration) !== 5 || String(payload.duration_unit || 't').toLowerCase() !== 't') {
+      return { ok: false, error: 'invalid_duration' };
+    }
+  }
   if (!Number.isFinite(Number(payload.stake)) || Number(payload.stake) <= 0) return { ok: false, error: 'invalid_stake' };
   if (!Number.isInteger(Number(payload.duration)) || Number(payload.duration) < 1) return { ok: false, error: 'invalid_duration' };
   if (typeof payload.symbol !== 'string' || !/^(R_(10|25|50|75|100)|1HZ(10|25|50|75|100)V)$/.test(payload.symbol.toUpperCase())) {
