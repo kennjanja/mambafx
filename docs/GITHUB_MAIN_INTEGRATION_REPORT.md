@@ -15,10 +15,10 @@
 | | SAT | MambaFX |
 |---|---|---|
 | GitHub URL | https://github.com/kennjanja/saitrader | https://github.com/kennjanja/mambafx |
-| Final local `main` (after report commits) | `0991dd7f9cb7b8fc2642e664a41540e97bff198e` | `30752bae0d8dd5a8f37d90f4088ba6fc1b9f4a54` |
-| Final `origin/main` | `0991dd7f9cb7b8fc2642e664a41540e97bff198e` | `30752bae0d8dd5a8f37d90f4088ba6fc1b9f4a54` |
+| Final local `main` (after report commits) | `c550259a896dc93aa08075840c54e377a0998443` | `ad4f7cddc786d51a91d5b28890cb5cf511930929` |
+| Final `origin/main` | `c550259a896dc93aa08075840c54e377a0998443` | `ad4f7cddc786d51a91d5b28890cb5cf511930929` |
 | Equal after re-fetch | YES | YES |
-| `ls-remote origin refs/heads/main` | 0991dd7… | 30752ba… |
+| `ls-remote origin refs/heads/main` | c550259… | ad4f7cd… |
 | Push result | `151dceb..725af00` then `725af00..2c67e8a` main -> main | `bc09466..eb1cacb` then `eb1cacb..a08dc47` main -> main |
 | Merge | fast-forward, no conflicts | fast-forward, no conflicts |
 
