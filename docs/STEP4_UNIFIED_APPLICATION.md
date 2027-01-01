@@ -23,7 +23,7 @@ MambaFX unified shell  (server.js, loopback-only, session + CSRF)
  └─ SAT supervisor (src/integration/satSupervisor.mjs, one child, loopback)
         │  spawns exactly one
         ▼
- Super AI Trader  (python -m super_ai_trader.server, 127.0.0.1:5099)
+ Super AI Trader  (python -m super_ai_trader.server, 127.0.0.1:8765)
    sole execution authority (DISARMED; EXECUTION_ENABLED=False;
    MAMBAFX_EXECUTION_ENABLED=False; REAL not ready)
 ```

@@ -1,7 +1,7 @@
 # Market State Discovery Laboratory
 ### Mamba FX — Scientific Trading Research Platform
 
-A zero-build-step, single-file web application for live Deriv market tick analysis, automated trading bots, and statistical discovery of significant market states.
+A zero-build-step, single-file web application for live Deriv market tick analysis, strategy signal engines (instruction-only: execution is delegated to Super AI Trader), and statistical discovery of significant market states.
 
 ---
 
@@ -10,7 +10,7 @@ A zero-build-step, single-file web application for live Deriv market tick analys
 The Market State Discovery (MSD) Laboratory is a scientific platform for:
 
 1. **Live tick monitoring** — Real-time Deriv WebSocket feed with indicator computation (MACD, BB, CCI, Choppiness, ADX, RSI, ATR, Stochastic, EMA, ROC)
-2. **Automated bots** — Multiple configurable trading bots with different strategies
+2. **Signal bots** — Multiple configurable strategy bots with different strategies (they generate signals; Super AI Trader is the sole execution authority)
 3. **Market State capture** — Captures labeled market snapshots into browser IndexedDB at event detection moments
 4. **Statistical discovery** — Permutation-based hypothesis testing across 80 Non-Classical feature × lead-time combinations
 5. **Phase 8 Campaign** — First official NC discovery protocol: tests whether path-dependent tick features predict 5-tick run outcomes
@@ -31,24 +31,49 @@ No npm install required. Server uses Node.js built-in modules only.
 ### Production
 
 - **Frontend**: hosted on GitHub Pages (`https://kennjanja.github.io/mambafx/`)
-- **Backend**: Cloudflare Worker (`https://mambafx-backend.kenkin1122.workers.dev`)
+- **Backend**: Cloudflare Worker named `mambafx-backend`
+  (`wrangler.jsonc` `"name": "mambafx-backend"`). The front-end resolves it
+  through the `index.html` constant `BACKEND_URL`; the deployed workers.dev
+  hostname follows the Cloudflare account subdomain — verify it in the
+  Cloudflare dashboard after `wrangler deploy` rather than assuming any
+  particular subdomain. Supported Worker routes (`src/index.js`): `GET /`,
+  `GET /health`, `GET /auth/start`, `GET /auth/callback`, `POST /auth/exchange`,
+  `GET /me/session`, `GET /me/accounts`, `POST /logout`, and `POST /ws/otp`
+  (retired — returns `410 legacy_execution_retired` and delegates to Super AI
+  Trader). See `BACKEND.md` for the authoritative endpoint table.
 
 Open the frontend in a current Android Chrome or Windows desktop browser. On a
 phone, use the page menu below the market selector; wide tables and tab bars can
 be scrolled sideways. The floating bots start collapsed on small screens.
-Trading runs in the browser, not as a background service: screen locking,
-switching apps, battery saving, or losing connectivity can suspend trading and
-settlement updates. Keep the page open and check the account and contracts
-after reconnecting.
+
+**Execution model (instruction-only).** MambaFX is the user-facing application:
+it computes market data, strategies and predictions, and sends trading
+**instructions** to Super AI Trader (SAT). **Super AI Trader is the sole
+execution and purchase authority** — MambaFX never places a Deriv contract
+itself. The browser-side components (grid, bot dashboards and widgets) do not
+independently purchase contracts: a purchase gate wraps `window.WebSocket` and
+drops every `proposal` / `buy` frame on any code path, with the dedicated
+legacy execution entry point (`src/bazu/execution.js`) disabled. Existing
+authorization and identity gates remain mandatory, and nothing is executed
+until Super AI Trader validates the instruction and the operator authorises it
+on a DEMO account. See `docs/PHASE12_INSTRUCTION_ONLY.md` and
+`SYSTEM_ARCHITECTURE.md` for the full contract.
+
+The page must remain open: it is not a background service. Screen locking,
+switching apps, battery saving, or losing connectivity can suspend signal
+generation and feedback display. Keep the page open and check the account and
+contracts after reconnecting.
 
 On Candle Charts, the movable Chart trading panel uses the selected market and
-connected account. Rise/Fall buttons place manual contracts; auto repeats the
-selected direction at a flat stake after each confirmed settlement. Stop blocks
-new purchases but does not sell an open contract. If a purchase response is
-lost, trading stops; identify the exact purchase in Deriv before using Reconcile
-ID. Matching contract details alone do not prove it belongs to this panel.
-If no matching contract can be verified, the panel remains blocked; do not
-clear browser storage to bypass an unresolved purchase.
+connected account. Rise/Fall buttons **submit an instruction to Super AI
+Trader** rather than placing a contract locally; auto repeats the selected
+direction at a flat stake after each confirmed result; Stop stops new
+instructions from being issued but does not sell an open contract. If a result
+is uncertain it is never auto-retried: trading stops, and the exact contract
+must be identified in Deriv before using Reconcile ID. Matching contract
+details alone do not prove it belongs to this panel. If no matching contract
+can be verified, the panel remains blocked; do not clear browser storage to
+bypass an unresolved purchase.
 
 ---
 
@@ -74,11 +99,15 @@ The CRT analyzer is isolated from BAZU's existing prediction and order decisions
 ### Bot Pages
 | Page | Key | Description |
 |------|-----|-------------|
-| Only Ups/Downs Bot | `oubot` | Multi-filter Rise/Fall bot |
-| Rise/Fall Autobot | `rfabot` | ADX-pattern Rise/Fall automation |
-| ADX Bot | `adxbot` | ADX + DI direction bot |
+| Only Ups/Downs Bot | `oubot` | Multi-filter Rise/Fall bot (signal generation only) |
+| Rise/Fall Autobot | `rfabot` | ADX-pattern Rise/Fall automation (signal generation only) |
+| ADX Bot | `adxbot` | ADX + DI direction bot (signal generation only) |
 | Aggression Bot | `aggression` | High-frequency consecutive signal bot |
-| Mamba FX Bot | `mfxbot` | Floating panel trading bot |
+| Mamba FX Bot | `mfxbot` | Floating panel strategy bot (submits instructions to Super AI Trader) |
+
+Bot pages compute strategies and generate signals; they do not place contracts
+themselves. Execution is performed only by Super AI Trader after instruction
+validation and explicit operator authorization.
 
 ### MSD Laboratory Pages
 | Page | Key | Description |
