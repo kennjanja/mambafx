@@ -1,4 +1,21 @@
-# Mamba FX — Deriv OAuth backend (Cloudflare Worker)
+# Mamba FX — Deriv OAuth backend (historical guide; superseded)
+
+> **Current status:** The deployment and trading instructions below describe an
+> older `v100-tracker.html` integration and are not a current runbook. The
+> current SPA is `index.html`, with its account flow in
+> `src/trading/gridSessionAuth.js`; the repository's Worker source is
+> `src/index.js`. The Worker keeps the Deriv access token in its session KV and
+> returns only an opaque MambaFX session token to the page. `/me/accounts`
+> lists accounts associated with that OAuth token. The Worker `/ws/otp` route
+> now returns `410 legacy_execution_retired` and does not issue a trading
+> WebSocket OTP. The browser purchase gate blocks Deriv `proposal` and `buy`
+> frames; finalized predictions use the MambaFX preparation flow to SAT.
+>
+> This source documents the repository's intended routes; it does not verify
+> which source revision is currently deployed to the external Worker.
+
+The remaining sections are retained as historical deployment notes only.
+Do not use them to configure or enable direct MambaFX trading.
 
 This is the minimal backend Deriv's support told you is required. The
 browser can't exchange an OAuth code for an access token, and can't call

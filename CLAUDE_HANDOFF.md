@@ -1,4 +1,17 @@
-# Claude Developer Handoff — Market State Discovery Laboratory
+# Historical Developer Handoff — Market State Discovery Laboratory
+
+> **Historical snapshot; not a current architecture/runbook.** This document
+> contains legacy MFX execution and deployment descriptions. In the current
+> repository, `server.js` fences legacy purchase routes with HTTP 410, the
+> Cloudflare Worker in `src/index.js` refuses `/ws/otp` with
+> `legacy_execution_retired`, and the early `index.html` WebSocket gate blocks
+> `proposal` and `buy` frames. Finalized predictions go through the MFX
+> preparation/orchestration path to SAT. Stage 6 account-selection intent and
+> BrowserOwner identity observations do not prove OAuth-to-DTrader account
+> binding; the identity-evidence endpoint is status-only.
+
+The component map, line ranges, and operational instructions below are
+historical and must be checked against current source before use.
 
 **Project**: Mamba FX / Market State Discovery Laboratory  
 **Repository**: `https://github.com/kenkin1122-ctrl/mambafx`  
@@ -19,13 +32,13 @@ This is a developer-grade technical handoff for continued development inside Cla
 
 ### The Golden Rule
 
-**`index.html` is the entire application.** It is not an HTML shell that loads a JS bundle. The CSS, all inline JS (~32K lines), all page HTML, all MSD science, all bots, all indicator engines, and all UI live inside this one file. Do not attempt to refactor it into separate files — that is explicitly against project policy.
+**`index.html` is the main UI document, not the entire application.** It contains the page markup and substantial inline UI code, while application functionality also lives in `src/` modules and `server.js`.
 
 ### Component Map
 
 ```
 Browser Runtime:
-  index.html            — The entire front-end app
+  index.html            — Main UI document and inline application code
   mtf/src/index.js      — ES module entry for MTF/Njanja tabs only
   
 Node.js Runtime (Replit / development):
@@ -33,7 +46,7 @@ Node.js Runtime (Replit / development):
   phase8-engine.js      — Phase 8 discovery engine (vm sandbox)
   
 Cloudflare Workers (production backend):
-  src/index.js          — OAuth session management
+  src/index.js          — Cloudflare Worker OAuth/session and account routes
   
 Browser Storage:
   IndexedDB             — All scientific data (3 databases)
@@ -41,7 +54,8 @@ Browser Storage:
   sessionStorage        — Bot panel drag positions
   
 External Services:
-  wss://ws.binaryws.com — Deriv WebSocket (tick feed, trading)
+  Deriv WebSocket       — Data and legacy account-socket code; MFX purchase
+                           frames are blocked and legacy OTP issuance is retired
   mambafx-backend.*     — Cloudflare Worker (OAuth)
 ```
 
@@ -50,8 +64,9 @@ External Services:
 - No React, Vue, Angular, Svelte, or any framework
 - No webpack, Vite, Rollup, or bundler
 - No TypeScript (all plain JavaScript)
-- No server-side database (IndexedDB is browser-only)
-- No test framework (verification is via standalone HTML tools)
+- Server-side state is also stored by Node/Worker components; IndexedDB remains
+  in use for browser-side scientific data
+- Automated tests use Node's built-in `node:test` runner
 - No npm packages in production (server uses Node.js stdlib only)
 
 ---
@@ -216,11 +231,11 @@ Processes the Deriv WebSocket tick stream:
 - `showBanner(dir)` — animates the #banner div (in page-live only)
 - `resetState()` — clears UI and tick state on market switch
 
-**WebSocket protocol**: Deriv API v3. Subscribes to `ticks` after connection. Uses OTP from `/ws/otp` for authenticated feeds.
+**WebSocket protocol**: Deriv API v3. The historical `/ws/otp` flow for an authenticated feed is retired: the Worker returns HTTP 410 `legacy_execution_retired` and issues no OTP.
 
 ### Bot Engines
 
-All bots are independent systems sharing only the WebSocket feed and the Trading Grid authenticated connection:
+The bot descriptions below are historical. The current Worker refuses the Trading Grid OTP, and the MFX purchase gate blocks `proposal` and `buy` frames; these bots are not a supported direct-execution path.
 
 | Bot | Init function | Tick hook | Notes |
 |-----|--------------|-----------|-------|
@@ -450,7 +465,8 @@ Panels for the MTF Structure and Njanja Analysis tabs:
 node server.js
 ```
 
-1. HTTP server starts on port 5000, binding `0.0.0.0`
+1. HTTP server defaults to port 5000 and binds to loopback (`127.0.0.1`); `PORT`
+   or `MAMBAFX_PROXY_PORT` can change the port, while non-loopback binding is refused
 2. `phase8-engine.js` is NOT loaded yet (lazy-loaded on first API call)
 3. Server serves all static files
 
@@ -542,9 +558,8 @@ User clicks Login
                                     │
                                     └─► browser /me/session → authenticated
                                             │
-                                            └─► /ws/otp → WS token
-                                                    │
-                                                    └─► wss://ws.binaryws.com (authorized)
+                                            └─► POST /ws/otp → HTTP 410
+                                                    (legacy_execution_retired; no OTP issued)
 ```
 
 ---
@@ -705,7 +720,7 @@ A minimal Cloudflare Worker that handles Deriv OAuth:
 | `/auth/callback` | GET | Exchanges code for tokens, creates session |
 | `/me/session` | GET | Checks session validity (HttpOnly cookie) |
 | `/me/accounts` | GET | Returns authenticated user's accounts |
-| `/ws/otp` | GET | Returns a one-time WebSocket token |
+| `/ws/otp` | POST | Retired; returns HTTP 410 `legacy_execution_retired`, issues no WebSocket token |
 | `/logout` | POST | Clears session from KV store |
 
 ### Deployment
