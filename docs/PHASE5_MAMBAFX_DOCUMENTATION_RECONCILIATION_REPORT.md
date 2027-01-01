@@ -278,7 +278,21 @@ commit. First pass found one incomplete item:
 ## 9. GIT RELEASE (performed after the A verdict)
 
 A single documentation-only commit containing the three modified `.md` files
-and this report, pushed to `main` without force. See the commit SHA and the
-pushed-head verification at the end of this section.
+and this report, pushed to `main` without force.
+
+| Item | Value |
+|---|---|
+| Commit | `5d96c3e66e4180dffa408846e3fea90cb4258724` |
+| Subject | `docs: Phase 5 documentation reconciliation (D-1..D-4)` |
+| Files in commit | `README.md`, `SYSTEM_ARCHITECTURE.md`, `docs/STEP4_UNIFIED_APPLICATION.md`, `docs/PHASE5_MAMBAFX_DOCUMENTATION_RECONCILIATION_REPORT.md` |
+| Push | `45dbca6..5d96c3e  main -> main` (no force) |
+| Local `main` HEAD | `5d96c3e66e4180dffa408846e3fea90cb4258724` |
+| GitHub `origin/main` | `5d96c3e66e4180dffa408846e3fea90cb4258724` (`ls-remote` confirmed) |
+| Ahead / behind | `0  0` |
+| Tracked working tree | clean |
+| Untracked preserved | `data/` ×2 and `src/market_data/` ×3 (unchanged) |
+
+This follow-up adds only these release pointers to this report (documentation
+only); no source, test, configuration or market-data file changed.
 
 *End of docs/PHASE5_MAMBAFX_DOCUMENTATION_RECONCILIATION_REPORT.md*
