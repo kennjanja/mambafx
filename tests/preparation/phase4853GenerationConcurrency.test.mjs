@@ -1,4 +1,4 @@
-﻿// Phase 4.8.5.3 (R-PREP-1) - atomic generation allocation + concurrency safety.
+// Phase 4.8.5.3 (R-PREP-1) - atomic generation allocation + concurrency safety.
 // Uses isolated temporary SQLite databases only. No Deriv, no Playwright.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -25,7 +25,7 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 function baseInstruction(over = {}) {
   return {
     instruction_id: 'INSTR-CONC', strategy_id: 'LDPE_DIGIT_MATCH', symbol: '1HZ10V',
-    contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', barrier: 8,
+    contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', parameters: { target_digit: 8 },
     duration: 1, duration_unit: 't', stake: 5, currency: 'USD',
     account_mode: 'DEMO', created_at: '2026-01-01T00:00:00.000Z', ...over,
   };

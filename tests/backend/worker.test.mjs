@@ -235,18 +235,19 @@ test('/me/accounts: upstream 401 invalidates session; upstream failure is 502', 
   assert.deepEqual(await (await call(env, '/me/session', { headers: { Cookie: cookie } })).json(), { logged_in: false });
 });
 
-test('/ws/otp validates input and returns url with null token', async () => {
+test('/ws/otp is retired (STEP 4 legacy execution isolation) and issues no OTP', async () => {
   const env = mkEnv();
   const post = (cookie, body) => call(env, '/ws/otp', { method: 'POST', headers: { Cookie: cookie || '', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  assert.equal((await post('', { account_id: 'DOT1' })).status, 401);
+  const calls = mockFetch(() => new Response(JSON.stringify({ data: { url: 'wss://api.derivws.com/trading/v1/options/ws/demo?otp=abc' } }), { status: 200 }));
   const { cookie } = await login(env);
-  assert.equal((await post(cookie, { account_id: '../x?y' })).status, 400);
-  assert.equal((await post(cookie, {})).status, 400);
-  const calls = mockFetch(() => new Response(JSON.stringify({ data: { url: 'wss://api.derivws.com/trading/v1/options/ws/demo?otp=abc' } })));
   const r = await post(cookie, { account_id: 'DOT1' });
-  assert.deepEqual(await r.json(), { url: 'wss://api.derivws.com/trading/v1/options/ws/demo?otp=abc', token: null });
-  assert.equal(calls[0].url, 'https://api.derivws.com/trading/v1/options/accounts/DOT1/otp');
-  assert.equal(calls[0].init.method, 'POST');
+  assert.equal(r.status, 410);
+  const j = await r.json();
+  assert.equal(j.error, 'legacy_execution_retired');
+  assert.equal(j.delegate_to, 'super_ai_trader');
+  assert.equal(j.url, undefined);
+  // Must never call Deriv's OTP endpoint.
+  assert.equal(calls.length, 0);
 });
 
 test('/logout deletes the session and clears the cookie', async () => {

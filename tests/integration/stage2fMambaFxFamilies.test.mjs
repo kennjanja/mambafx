@@ -1,4 +1,4 @@
-﻿// STEP 3 / Stage 2F -- MambaFX DIGITS + HIGH_LOW STEP 2 instruction production.
+// STEP 3 / Stage 2F -- MambaFX DIGITS + HIGH_LOW STEP 2 instruction production.
 //
 // Verifies the orchestrator validates and submits all three supported families
 // (UP_DOWN/RISE_FALL, DIGITS/DIGIT_MATCH, HIGH_LOW/HIGH_LOW_TICKS) with strict
@@ -61,7 +61,7 @@ function makeManager(t) {
     now: () => NOW,
     readinessVerifier: createMockReadinessVerifier((n) => ({
       symbol: n.symbol, contract_family: n.contract_family, contract_type: n.contract_type,
-      direction: n.direction, barrier: n.barrier, selected_tick: n.selected_tick,
+      direction: n.direction, barrier: n.barrier, selected_tick: n.selected_tick, parameters: n.parameters,
       duration: n.duration, duration_unit: n.duration_unit, stake: n.stake,
       currency: n.currency, account_mode: 'DEMO',
     })),
@@ -106,7 +106,7 @@ test('validatePrediction still rejects unknown families and UP_DOWN legacy uncha
 });
 
 test('DIGITS and HIGH_LOW produce deterministic fingerprints + idempotency keys', () => {
-  const dm = pred({ contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', direction: null, duration: 1, barrier: 5 });
+  const dm = pred({ contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', direction: null, duration: 1, parameters: { target_digit: 5 } });
   const hl = pred({ contract_family: 'HIGH_LOW', contract_type: 'HIGH_LOW_TICKS', direction: 'HIGH', duration: 5, selected_tick: 2 });
   const f1 = configurationFingerprint(canonicalConfiguration(dm));
   const f2 = configurationFingerprint(canonicalConfiguration({ ...dm }));
@@ -115,9 +115,17 @@ test('DIGITS and HIGH_LOW produce deterministic fingerprints + idempotency keys'
   // Idempotency is keyed on (strategy, prediction, instruction) — a different
   // instruction identity yields a different key for the same prediction.
   assert.notEqual(idempotencyKeyFor(dm), idempotencyKeyFor({ ...dm, instruction_id: 'mfxp-33333333333333333333333333333333' }));
-  // SAT fingerprint parity: DIGIT_MATCH has no barrier in SAT's accepted
-  // material fields, so the barrier does not change the DIGITS fingerprint.
-  assert.equal(f1, configurationFingerprint(canonicalConfiguration({ ...dm, barrier: 6 })));
+  // U-1: canonical DIGIT_MATCH identity includes parameters.target_digit, so
+  // distinct digits yield distinct fingerprints and identical digit material
+  // remains deterministic.
+  assert.notEqual(
+    configurationFingerprint(canonicalConfiguration({ ...dm, parameters: { target_digit: 5 } })),
+    configurationFingerprint(canonicalConfiguration({ ...dm, parameters: { target_digit: 6 } })),
+  );
+  assert.equal(
+    configurationFingerprint(canonicalConfiguration({ ...dm, parameters: { target_digit: 5 } })),
+    f1,
+  );
   // UP_DOWN still normalizes CASE-INSENSITIVELY and HIGH_LOW keeps selected_tick.
   assert.equal(configurationFingerprint(canonicalConfiguration({ ...hl, symbol: '1hz100v' })),
                configurationFingerprint(canonicalConfiguration(hl)));
@@ -177,13 +185,15 @@ function step2Base(over = {}) {
   };
 }
 
-test('satProxy validateSignal accepts DIGITS/DIGIT_MATCH (direction absent, int digit, 1 tick)', () => {
-  const dm = step2Base({ contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', direction: null, duration: 1, barrier: 5 });
+test('satProxy validateSignal accepts canonical DIGITS/DIGIT_MATCH (parameters.target_digit, 1 tick)', () => {
+  const dm = step2Base({ contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', direction: null, duration: 1, parameters: { target_digit: 5 } });
   const r = validateSignal(dm);
   assert.equal(r.ok, true, JSON.stringify(r));
   // string / out-of-range digit rejected
-  assert.equal(validateSignal({ ...dm, barrier: '5' }).error, 'invalid_target_digit');
-  assert.equal(validateSignal({ ...dm, barrier: 10 }).error, 'invalid_target_digit');
+  assert.equal(validateSignal({ ...dm, parameters: { target_digit: '5' } }).error, 'invalid_target_digit');
+  assert.equal(validateSignal({ ...dm, parameters: { target_digit: 10 } }).error, 'invalid_target_digit');
+  // non-canonical top-level barrier rejected
+  assert.equal(validateSignal({ ...dm, barrier: 5 }).error, 'unsupported_field_value');
   // wrong duration rejected
   assert.equal(validateSignal({ ...dm, duration: 2 }).error, 'invalid_duration');
 });
@@ -201,4 +211,39 @@ test('satProxy validateSignal keeps UP_DOWN and unknown-family behavior', () => 
   assert.equal(validateSignal(step2Base()).ok, true);
   assert.equal(validateSignal(step2Base({ contract_family: 'TURBO', contract_type: 'TOUCH' })).error, 'unsupported_contract_family');
   assert.equal(validateSignal(step2Base({ contract_family: 'DIGITS', contract_type: 'RISE_FALL', direction: null, duration: 1, barrier: 5 })).error, 'unsupported_contract_type');
+});
+
+
+// ---------------------------------------------------------------------------
+// STEP 3 U-1 / U-2 — canonical DIGIT_MATCH payload + digit-distinct fingerprints
+// ---------------------------------------------------------------------------
+test('U-2: MambaFX adapter emits canonical DIGIT_MATCH parameters.target_digit and no barrier/selected_tick', () => {
+  const now = Date.now();
+  const pred = {
+    source: 'MAMBAFX', finalized: true, prediction_id: 'pred-u2-canon-1', strategy_id: 'S1',
+    instruction_id: 'mfxp-u2-canon-1', symbol: '1HZ100V', direction: null,
+    contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', barrier: 7,
+    stake: 1, currency: 'USD', duration: 1, duration_unit: 't', account_mode: 'DEMO',
+    created_at: new Date(now - 10000).toISOString(),
+    expires_at: new Date(now + 120000).toISOString(),
+  };
+  const a = adaptStrategyPrediction(pred);
+  assert.equal(a.ok, true, JSON.stringify(a));
+  assert.equal(a.instruction.contract_family, 'DIGITS');
+  assert.equal(a.instruction.contract_type, 'DIGIT_MATCH');
+  assert.deepEqual(a.instruction.parameters, { target_digit: 7 });
+  assert.equal(Object.prototype.hasOwnProperty.call(a.instruction, 'barrier'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(a.instruction, 'selected_tick'), false);
+});
+
+test('U-1: Digit Match digits 0-9 produce distinct MambaFX fingerprints', () => {
+  const fps = new Set();
+  for (let d = 0; d <= 9; d += 1) {
+    const base = step2Base({
+      contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', direction: null,
+      duration: 1, parameters: { target_digit: d },
+    });
+    fps.add(configurationFingerprint(canonicalConfiguration(base)));
+  }
+  assert.equal(fps.size, 10);
 });

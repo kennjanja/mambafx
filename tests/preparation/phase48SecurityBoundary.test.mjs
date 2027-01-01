@@ -1,4 +1,4 @@
-﻿// Phase 4.8 - Category 1 preparation security boundary tests.
+// Phase 4.8 - Category 1 preparation security boundary tests.
 //
 // Static import-boundary scan + behavioral assertions proving the preparation
 // subsystem cannot reach privileged execution capability. No Deriv, no
@@ -50,7 +50,7 @@ const NOW = Date.parse('2026-01-02T00:00:00.000Z');
 function baseInstruction(over = {}) {
   return {
     instruction_id: 'INSTR-SEC', strategy_id: 'S', symbol: '1HZ10V',
-    contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', barrier: 8,
+    contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', parameters: { target_digit: 8 },
     duration: 1, duration_unit: 't', stake: 5, currency: 'USD',
     account_mode: 'DEMO', created_at: '2026-01-01T00:00:00.000Z', ...over,
   };

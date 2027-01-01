@@ -23,7 +23,7 @@ const MGR_URL = pathToFileURL(join(REPO_ROOT, 'src', 'preparation', 'manager', '
 function baseInstruction(over = {}) {
   return {
     instruction_id: 'INSTR-4855', strategy_id: 'LDPE_DIGIT_MATCH', symbol: '1HZ10V',
-    contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', barrier: 8,
+    contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', parameters: { target_digit: 8 },
     duration: 1, duration_unit: 't', stake: 5, currency: 'USD',
     account_mode: 'DEMO', created_at: '2026-01-01T00:00:00.000Z', ...over,
   };
@@ -112,7 +112,7 @@ function makeSubmitWorker(dir) {
     }
     const instruction = {
       instruction_id: 'INSTR-4855', strategy_id: 'LDPE_DIGIT_MATCH', symbol: '1HZ10V',
-      contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', barrier: 8,
+      contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', parameters: { target_digit: 8 },
       duration: 1, duration_unit: 't', stake: 5, currency: 'USD',
       account_mode: 'DEMO', created_at: '2026-01-01T00:00:00.000Z',
     };
@@ -254,7 +254,7 @@ test('F-1: a losing manager does NOT schedule a job (scheduler queue stays empty
 for (const [label, changed] of [
   ['stake', { stake: 6 }],
   ['symbol', { symbol: '1HZ25V' }],
-  ['contract', { contract_type: 'DIGIT_DIFFERS' }],
+  ['contract', { contract_type: 'DIGIT_DIFFERS', parameters: undefined, barrier: 8 }],
   ['duration', { duration: 5 }],
 ]) {
   test(`F-1 fingerprint: same instruction with changed ${label} -> distinct fingerprint + generation`, async () => {

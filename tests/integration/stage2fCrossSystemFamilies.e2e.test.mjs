@@ -1,4 +1,4 @@
-﻿// STEP 3 / Stage 2F -- cross-system e2e for DIGITS/DIGIT_MATCH and
+// STEP 3 / Stage 2F -- cross-system e2e for DIGITS/DIGIT_MATCH and
 // HIGH_LOW/HIGH_LOW_TICKS: MambaFX orchestrator -> real SAT Step-2 ingestion.
 // Localhost only, temp DBs, no Deriv/purchase.
 import test from 'node:test';
@@ -64,7 +64,7 @@ async function bootMfx(t, satBase) {
     repository: new PreparationRepository(db),
     readinessVerifier: createMockReadinessVerifier((n) => ({
       symbol: n.symbol, contract_family: n.contract_family, contract_type: n.contract_type,
-      direction: n.direction, barrier: n.barrier, selected_tick: n.selected_tick,
+      direction: n.direction, barrier: n.barrier, selected_tick: n.selected_tick, parameters: n.parameters,
       duration: n.duration, duration_unit: n.duration_unit,
       stake: n.stake, currency: n.currency, account_mode: 'DEMO',
     })),

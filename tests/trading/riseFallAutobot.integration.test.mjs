@@ -24,8 +24,22 @@ function harness(overrides = {}){
   const elements = Object.fromEntries(Object.entries(inputs).map(([k, value]) => [k, { value }]));
   const sent = [];
   const pending = {};
+  // Phase 3: the autobot consumes the shared read-only market-data service.
+  // This fake records the same tick/candle requests the old rfaWs socket
+  // received, so the discovery assertions stay meaningful.
+  const tickCbs = {}, streamCbs = [];
+  let subSeq = 0;
+  const marketData = {
+    service: { on() {} },
+    ensureReady: () => Promise.resolve(),
+    getActiveSymbols: () => Promise.resolve([]),
+    subscribeStream(request, cb) { sent.push({ ...request, subscribe: 1 }); streamCbs.push(cb); return 'st' + (++subSeq); },
+    unsubscribeStream() { return true; },
+    subscribeTicks(symbol, cb) { sent.push({ ticks: symbol, subscribe: 1 }); tickCbs[symbol] = cb; return 'tk' + (++subSeq); },
+    unsubscribeTicks() { return true; },
+  };
   const ctx = vm.createContext({
-    window: { MFXRiseFallSignal: signal }, MARKETS: { A: 'A', B: 'B' },
+    window: { MFXRiseFallSignal: signal, MFXDerivMarketData: marketData }, MARKETS: { A: 'A', B: 'B' },
     $: id => elements[id] || null, gridSet(){}, console, setTimeout: fn => fn(),
     Date: { now: () => 10000 * 1000 },
     gridWs: { readyState: 1, send: text => sent.push(JSON.parse(text)) },
@@ -43,7 +57,6 @@ function harness(overrides = {}){
   });
   vm.runInContext(source, ctx);
   vm.runInContext(`
-    rfaWs = { readyState: 1, send: text => gridWs.send(text) };
     rfaConnected = true;
     rfaUniverseReady = true;
     for (const sym of ['A', 'B']) {
@@ -75,18 +88,18 @@ function harness(overrides = {}){
     ctx.id = String(id);
     run('rfaOpenContracts[id].pnl = pnl; rfaSettleContract(id, pnl > 0)');
   };
-  return { ctx, run, tick, prime, settle, sent, elements, pending };
+  return { ctx, run, tick, prime, settle, sent, elements, pending, marketData, tickCbs, streamCbs };
 }
 
-test('active symbol response wires all discovered markets to tick and candle feeds', () => {
+test('active symbol response wires all discovered markets to tick and candle feeds', async () => {
   const h = harness();
-  h.run(`rfaUniverseReqId = 99; rfaHandleMsg({
-    msg_type: 'active_symbols', req_id: 99,
-    active_symbols: [
-      { underlying_symbol: '1HZ15V', underlying_symbol_name: 'Volatility 15 (1s) Index', market: 'synthetic_index' },
-      { symbol: 'R_100', display_name: 'Volatility 100 Index', market: 'synthetic_index' },
-    ],
-  })`);
+  // Drive the shared-service discovery path the way rfaConnect does.
+  h.marketData.getActiveSymbols = () => Promise.resolve([
+    { underlying_symbol: '1HZ15V', underlying_symbol_name: 'Volatility 15 (1s) Index', market: 'synthetic_index' },
+    { symbol: 'R_100', display_name: 'Volatility 100 Index', market: 'synthetic_index' },
+  ]);
+  h.run('rfaConnected = true; rfaOnServiceUp()');
+  await new Promise((r) => setTimeout(r, 50));
   assert.equal(h.run('RFA_MARKETS.length'), 2);
   assert.deepEqual(h.sent.filter(x => x.ticks).map(x => x.ticks), ['1HZ15V', 'R_100']);
   assert.deepEqual(h.sent.filter(x => x.ticks_history).map(x => x.ticks_history), ['1HZ15V', 'R_100']);

@@ -1,4 +1,4 @@
-﻿// Phase 4.8 - Category 1 preparation: records, persistence, scheduler, manager,
+// Phase 4.8 - Category 1 preparation: records, persistence, scheduler, manager,
 // mocked readiness, API handler. Uses temp dirs + mocks only; no Deriv, no
 // Playwright, no privileged execution imports.
 import { test } from 'node:test';
@@ -39,7 +39,7 @@ function baseInstruction(over = {}) {
     symbol: '1HZ10V',
     contract_family: 'DIGITS',
     contract_type: 'DIGIT_MATCH',
-    barrier: 8,
+    parameters: { target_digit: 8 },
     duration: 1,
     duration_unit: 't',
     stake: 5,
@@ -293,7 +293,7 @@ test('G: manager generation increments when config changes for same instruction_
   const { manager, cleanup } = makeManager();
   try {
     const r1 = await manager.requestPreparation(baseInstruction());
-    const r2 = await manager.requestPreparation(baseInstruction({ barrier: 9 }));
+    const r2 = await manager.requestPreparation(baseInstruction({ parameters: { target_digit: 9 } }));
     assert.equal(r2.preparation.generation, 2);
     assert.notEqual(r2.preparation.preparation_id, r1.preparation.preparation_id);
     assert.notEqual(r2.preparation.configuration_fingerprint, r1.preparation.configuration_fingerprint);
@@ -326,7 +326,7 @@ test('G: manager marks stale', async () => {
 test('Readiness: mock verifier produces structured evidence with banner', async () => {
   const observed = {
     symbol: '1HZ10V', contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH',
-    direction: null, barrier: 8, selected_tick: null, duration: 1, duration_unit: 't',
+    direction: null, parameters: { target_digit: 8 }, selected_tick: null, duration: 1, duration_unit: 't',
     stake: 5, currency: 'USD', account_mode: 'DEMO',
   };
   const { manager, cleanup } = makeManager({
@@ -342,7 +342,7 @@ test('Readiness: mock verifier produces structured evidence with banner', async 
 });
 
 test('Readiness: mismatch yields NOT_READY with failure_reason', async () => {
-  const observed = { symbol: '1HZ25V', contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', barrier: 7, duration: 1, duration_unit: 't', stake: 5, currency: 'USD', account_mode: 'DEMO' };
+  const observed = { symbol: '1HZ25V', contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', parameters: { target_digit: 7 }, duration: 1, duration_unit: 't', stake: 5, currency: 'USD', account_mode: 'DEMO' };
   const { manager, cleanup } = makeManager({
     readinessVerifier: createMockReadinessVerifier(() => observed),
   });
@@ -356,7 +356,7 @@ test('Readiness: mismatch yields NOT_READY with failure_reason', async () => {
 test('Readiness: REAL observed account can never be READY', () => {
   const normalized = {
     symbol: '1HZ10V', contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', direction: null,
-    barrier: 8, selected_tick: null, duration: 1, duration_unit: 't', stake: 5, currency: 'USD',
+    parameters: { target_digit: 8 }, selected_tick: null, duration: 1, duration_unit: 't', stake: 5, currency: 'USD',
     account_mode: 'DEMO', expires_at: null, configuration_fingerprint: 'x', generation: 1,
   };
   const observed = { ...normalized, account_mode: 'REAL' };

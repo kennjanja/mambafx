@@ -21,7 +21,7 @@ const NOW = Date.parse('2026-01-02T00:00:00.000Z');
 function baseInstruction(over = {}) {
   return {
     instruction_id: 'INSTR-1', strategy_id: 'LDPE_DIGIT_MATCH', symbol: '1HZ10V',
-    contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', barrier: 8,
+    contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', parameters: { target_digit: 8 },
     duration: 1, duration_unit: 't', stake: 5, currency: 'USD',
     account_mode: 'DEMO', created_at: '2026-01-01T00:00:00.000Z', ...over,
   };
@@ -172,9 +172,14 @@ test('C: selected_tick validation for HIGH_LOW_TICKS (missing/zero/negative/frac
   assert.equal(n.contract_type, 'HIGH_LOW_TICKS');
 });
 
-test('C: digit barrier domain 0-9 preserved for match/differs/over/under; even/odd have no barrier', () => {
-  for (const type of ['DIGIT_MATCH', 'DIGIT_DIFFERS', 'DIGIT_OVER', 'DIGIT_UNDER']) {
-    const n = validateInstruction(baseInstruction({ contract_type: type, barrier: 3 }), { now: NOW });
+test('C: digit domain 0-9 preserved for match/differs/over/under; even/odd have no barrier', () => {
+  // Canonical DIGIT_MATCH: target digit lives at parameters.target_digit only.
+  const dm = validateInstruction(baseInstruction({ contract_type: 'DIGIT_MATCH', parameters: { target_digit: 3 } }), { now: NOW });
+  assert.deepEqual(dm.parameters, { target_digit: 3 });
+  assert.equal(dm.barrier, undefined);
+  assert.equal(dm.contract_type, 'DIGIT_MATCH');
+  for (const type of ['DIGIT_DIFFERS', 'DIGIT_OVER', 'DIGIT_UNDER']) {
+    const n = validateInstruction(baseInstruction({ contract_type: type, parameters: undefined, barrier: 3 }), { now: NOW });
     assert.equal(n.barrier, 3);
     assert.equal(n.contract_type, type);
   }
@@ -183,8 +188,8 @@ test('C: digit barrier domain 0-9 preserved for match/differs/over/under; even/o
     assert.equal(n.barrier, null);
     assert.throws(() => validateInstruction(baseInstruction({ contract_type: type, barrier: 2 }), { now: NOW }), /barrier_not_applicable/);
   }
-  assert.throws(() => validateInstruction(baseInstruction({ barrier: -1 }), { now: NOW }), /barrier_out_of_range/);
-  assert.throws(() => validateInstruction(baseInstruction({ barrier: 10 }), { now: NOW }), /barrier_out_of_range/);
+  assert.throws(() => validateInstruction(baseInstruction({ parameters: { target_digit: -1 } }), { now: NOW }), /target_digit_invalid/);
+  assert.throws(() => validateInstruction(baseInstruction({ parameters: { target_digit: 10 } }), { now: NOW }), /target_digit_invalid/);
 });
 
 test('C: family consistency - cross-family rejected', () => {

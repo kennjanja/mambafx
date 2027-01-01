@@ -233,3 +233,65 @@ test('feedback application never initiates a purchase', () => {
   assert.equal(fc.stateFor('mfx-1'), 'CONTRACT_SETTLED');
   // no fetch / no client reference exists in FeedbackCorrelator at all
 });
+
+
+// ---------------------------------------------------------------------------
+// STEP 3 U-2 — canonical DIGIT_MATCH payload + strict SAT client validation
+// ---------------------------------------------------------------------------
+test('U-2: SatInstructionClient rejects a DIGIT_MATCH payload missing parameters.target_digit', async () => {
+  const dedup = tmpDedup();
+  try {
+    const fetchImpl = mockFetch(202, { accepted: true });
+    const client = new SatInstructionClient({ baseUrl: 'http://127.0.0.1:9', token: 't', enabled: true, fetchImpl, dedupStore: new DedupStore(dedup.file) });
+    const payload = {
+      instruction_id: 'mfxp-u2-1', prediction_id: 'pred-u2-1', strategy_id: 'S1',
+      contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', direction: null,
+      symbol: '1HZ100V', stake: '1.00', currency: 'USD', duration: 1, duration_unit: 't',
+      account_mode: 'DEMO', created_at: '2030-01-01T00:00:00Z', expires_at: '2030-01-01T00:01:00Z',
+    };
+    const res = await client.submitPayload({ ...payload, contract_type: 'DIGIT_MATCH' }, payload);
+    assert.equal(res.result, SUBMIT_RESULT.REJECTED);
+    assert.equal(res.code, 'target_digit_required');
+    assert.equal(fetchImpl.calls.length, 0);
+  } finally { dedup.cleanup(); }
+});
+
+test('U-2: SatInstructionClient rejects a DIGIT_MATCH payload carrying a top-level barrier', async () => {
+  const dedup = tmpDedup();
+  try {
+    const fetchImpl = mockFetch(202, { accepted: true });
+    const client = new SatInstructionClient({ baseUrl: 'http://127.0.0.1:9', token: 't', enabled: true, fetchImpl, dedupStore: new DedupStore(dedup.file) });
+    const payload = {
+      instruction_id: 'mfxp-u2-2', prediction_id: 'pred-u2-2', strategy_id: 'S1',
+      contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', direction: null,
+      symbol: '1HZ100V', stake: '1.00', currency: 'USD', duration: 1, duration_unit: 't',
+      account_mode: 'DEMO', created_at: '2030-01-01T00:00:00Z', expires_at: '2030-01-01T00:01:00Z',
+      barrier: 5, parameters: { target_digit: 5 },
+    };
+    const res = await client.submitPayload(payload, payload);
+    assert.equal(res.result, SUBMIT_RESULT.REJECTED);
+    assert.equal(res.code, 'unexpected_barrier');
+    assert.equal(fetchImpl.calls.length, 0);
+  } finally { dedup.cleanup(); }
+});
+
+test('U-2: SatInstructionClient accepts a canonical DIGIT_MATCH payload and sends parameters.target_digit', async () => {
+  const dedup = tmpDedup();
+  try {
+    const fetchImpl = mockFetch(202, { accepted: true });
+    const client = new SatInstructionClient({ baseUrl: 'http://127.0.0.1:9', token: 't', enabled: true, fetchImpl, dedupStore: new DedupStore(dedup.file) });
+    const payload = {
+      instruction_id: 'mfxp-u2-3', prediction_id: 'pred-u2-3', strategy_id: 'S1',
+      contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', direction: null,
+      symbol: '1HZ100V', stake: '1.00', currency: 'USD', duration: 1, duration_unit: 't',
+      account_mode: 'DEMO', created_at: '2030-01-01T00:00:00Z', expires_at: '2030-01-01T00:01:00Z',
+      parameters: { target_digit: 7 },
+    };
+    const res = await client.submitPayload(payload, payload);
+    assert.equal(res.result, SUBMIT_RESULT.ACCEPTED);
+    assert.equal(fetchImpl.calls.length, 1);
+    const sent = JSON.parse(fetchImpl.calls[0].init.body);
+    assert.deepEqual(sent.parameters, { target_digit: 7 });
+    assert.equal(sent.barrier, undefined);
+  } finally { dedup.cleanup(); }
+});

@@ -1,4 +1,4 @@
-﻿// Phase 4.8 - Category 1 preparation models: instruction validation, contract
+// Phase 4.8 - Category 1 preparation models: instruction validation, contract
 // normalization, configuration fingerprints. Pure unit tests; no Deriv, no
 // Playwright, no external services, no privileged execution imports.
 import { test } from 'node:test';
@@ -26,7 +26,7 @@ function baseInstruction(over = {}) {
     symbol: '1HZ10V',
     contract_family: 'DIGITS',
     contract_type: 'DIGIT_MATCH',
-    barrier: 8,
+    parameters: { target_digit: 8 },
     duration: 1,
     duration_unit: 't',
     stake: 5,
@@ -42,7 +42,8 @@ test('A: valid DIGIT_MATCH instruction validates and normalizes', () => {
   const n = validateInstruction(baseInstruction(), { now: NOW });
   assert.equal(n.contract_family, 'DIGITS');
   assert.equal(n.contract_type, 'DIGIT_MATCH');
-  assert.equal(n.barrier, 8);
+  assert.deepEqual(n.parameters, { target_digit: 8 });
+  assert.equal(n.barrier, undefined);
   assert.equal(n.account_mode, 'DEMO');
   assert.equal(typeof n.configuration_fingerprint, 'string');
   assert.equal(n.configuration_fingerprint.length, 64);
@@ -208,14 +209,15 @@ test('B: family mismatch rejected (cross-family reinterpretation blocked)', () =
   assert.throws(() => normalizeContract({ contract_family: 'DIGITS', contract_type: 'RISE_FALL', direction: 'RISE' }), /family_type_mismatch/);
 });
 
-test('B: conditional field validation - barrier required for DIGIT_MATCH, forbidden for DIGIT_EVEN/RISE_FALL', () => {
-  assert.throws(() => validateInstruction(baseInstruction({ barrier: undefined }), { now: NOW }), /barrier_required/);
+test('B: conditional field validation - target_digit required for DIGIT_MATCH, barrier forbidden for DIGIT_EVEN/RISE_FALL', () => {
+  assert.throws(() => validateInstruction(baseInstruction({ parameters: undefined }), { now: NOW }), /target_digit_required/);
   assert.throws(() => validateInstruction(baseInstruction({ contract_type: 'DIGIT_EVEN', barrier: 3 }), { now: NOW }), /barrier_not_applicable/);
   assert.throws(
     () => validateInstruction(baseInstruction({ contract_family: 'UP_DOWN', contract_type: 'RISE_FALL', direction: 'RISE', barrier: 1 }), { now: NOW }),
     /barrier_not_applicable/,
   );
-  assert.throws(() => validateInstruction(baseInstruction({ barrier: 10 }), { now: NOW }), /barrier_out_of_range/);
+  assert.throws(() => validateInstruction(baseInstruction({ parameters: { target_digit: 10 } }), { now: NOW }), /target_digit_invalid/);
+  assert.throws(() => validateInstruction(baseInstruction({ barrier: 3 }), { now: NOW }), /contradictory_barrier_and_target_digit/);
 });
 
 test('B: selected_tick preserved for HIGH_LOW_TICKS and required', () => {
@@ -240,15 +242,15 @@ test('C: identical configuration produces identical fingerprint', () => {
 });
 
 test('C: property order independence', () => {
-  const one = { strategy_id: 'S', symbol: '1HZ10V', contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', barrier: 8, duration: 1, duration_unit: 't', stake: 5, currency: 'USD', account_mode: 'DEMO' };
-  const two = { account_mode: 'DEMO', currency: 'USD', stake: 5, duration_unit: 't', duration: 1, barrier: 8, contract_type: 'DIGIT_MATCH', contract_family: 'DIGITS', symbol: '1HZ10V', strategy_id: 'S' };
+  const one = { strategy_id: 'S', symbol: '1HZ10V', contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', parameters: { target_digit: 8 }, duration: 1, duration_unit: 't', stake: 5, currency: 'USD', account_mode: 'DEMO' };
+  const two = { account_mode: 'DEMO', currency: 'USD', stake: 5, duration_unit: 't', duration: 1, parameters: { target_digit: 8 }, contract_type: 'DIGIT_MATCH', contract_family: 'DIGITS', symbol: '1HZ10V', strategy_id: 'S' };
   assert.equal(computeConfigurationFingerprint(one), computeConfigurationFingerprint(two));
 });
 
 test('C: material configuration change produces different fingerprint', () => {
   const base = validateInstruction(baseInstruction(), { now: NOW }).configuration_fingerprint;
   const variants = [
-    baseInstruction({ barrier: 9 }),
+    baseInstruction({ parameters: { target_digit: 9 } }),
     baseInstruction({ stake: 6 }),
     baseInstruction({ duration: 2 }),
     baseInstruction({ symbol: '1HZ25V' }),
@@ -263,7 +265,7 @@ test('C: material configuration change produces different fingerprint', () => {
 });
 
 test('C: numeric normalization (5 and 5.0 match, -0 -> 0)', () => {
-  const a = { strategy_id: 'S', symbol: '1HZ10V', contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', barrier: 8, duration: 1, duration_unit: 't', stake: 5, currency: 'USD', account_mode: 'DEMO' };
+  const a = { strategy_id: 'S', symbol: '1HZ10V', contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', parameters: { target_digit: 8 }, duration: 1, duration_unit: 't', stake: 5, currency: 'USD', account_mode: 'DEMO' };
   const b = { ...a, stake: 5.0 };
   assert.equal(computeConfigurationFingerprint(a), computeConfigurationFingerprint(b));
   const c = { ...a, selected_tick: undefined };
@@ -274,7 +276,7 @@ test('C: numeric normalization (5 and 5.0 match, -0 -> 0)', () => {
 });
 
 test('C: undefined vs null handled deterministically (omitted vs null differ)', () => {
-  const a = { strategy_id: 'S', symbol: '1HZ10V', contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', barrier: 8, duration: 1, duration_unit: 't', stake: 5, currency: 'USD', account_mode: 'DEMO' };
+  const a = { strategy_id: 'S', symbol: '1HZ10V', contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', parameters: { target_digit: 8 }, duration: 1, duration_unit: 't', stake: 5, currency: 'USD', account_mode: 'DEMO' };
   const withNull = { ...a, selected_tick: null };
   const withUndef = { ...a, selected_tick: undefined };
   assert.equal(computeConfigurationFingerprint(a), computeConfigurationFingerprint(withUndef));

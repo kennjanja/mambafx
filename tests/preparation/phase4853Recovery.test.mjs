@@ -1,4 +1,4 @@
-﻿// Phase 4.8.5.3 - recovery and persistence-integrity tests.
+// Phase 4.8.5.3 - recovery and persistence-integrity tests.
 // Isolated temporary SQLite databases only. No Deriv, no Playwright.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,7 +20,7 @@ const NOW_ISO = new Date(NOW).toISOString();
 function baseInstruction(over = {}) {
   return {
     instruction_id: 'INSTR-REC', strategy_id: 'LDPE_DIGIT_MATCH', symbol: '1HZ10V',
-    contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', barrier: 8,
+    contract_family: 'DIGITS', contract_type: 'DIGIT_MATCH', parameters: { target_digit: 8 },
     duration: 1, duration_unit: 't', stake: 5, currency: 'USD',
     account_mode: 'DEMO', created_at: '2026-01-01T00:00:00.000Z', ...over,
   };
