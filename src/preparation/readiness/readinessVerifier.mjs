@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Phase 4.8 - Category 1 readiness verifier (MOCK ONLY).
  *
  * Defines the readiness-verifier INTERFACE plus a MOCK implementation used by
@@ -25,6 +25,7 @@ export const READINESS_CHECKS = Object.freeze([
   'contract_type',
   'direction',
   'barrier',
+  'target_digit',
   'selected_tick',
   'duration',
   'stake',
@@ -90,14 +91,31 @@ export function evaluateReadiness(normalized, observed, ctx = {}) {
     makeCheck('direction', obs.direction === normalized.direction, normalized.direction, obs.direction),
   );
 
-  checks.push(makeCheck('barrier', obs.barrier === normalized.barrier, normalized.barrier, obs.barrier));
+  const isDigitMatch = String(normalized.contract_family || '').toUpperCase() === 'DIGITS'
+    && String(normalized.contract_type || '').toUpperCase() === 'DIGIT_MATCH';
+  if (isDigitMatch) {
+    // Canonical DIGIT_MATCH identity lives at parameters.target_digit; a
+    // top-level barrier is not applicable and must remain null.
+    const expectedDigit = normalized.parameters && normalized.parameters.target_digit !== undefined
+      ? normalized.parameters.target_digit : null;
+    const observedDigit = obs.parameters && obs.parameters.target_digit !== undefined
+      ? obs.parameters.target_digit : (obs.barrier !== undefined ? obs.barrier : null);
+    checks.push(makeCheck('target_digit', observedDigit === expectedDigit, expectedDigit, observedDigit));
+    checks.push(makeCheck('barrier', obs.barrier === null || obs.barrier === undefined, null, obs.barrier));
+  } else {
+    checks.push(makeCheck('barrier', obs.barrier === normalized.barrier, normalized.barrier, obs.barrier));
+  }
 
+  // Canonical DIGIT_MATCH omits barrier/selected_tick keys (undefined), while
+  // observations may report them as null; null and omitted are equivalent here.
+  const tickExpected = normalized.selected_tick === undefined ? null : normalized.selected_tick;
+  const tickObserved = obs.selected_tick === undefined ? null : obs.selected_tick;
   checks.push(
     makeCheck(
       'selected_tick',
-      obs.selected_tick === normalized.selected_tick,
-      normalized.selected_tick,
-      obs.selected_tick,
+      tickObserved === tickExpected,
+      tickExpected,
+      tickObserved,
     ),
   );
 

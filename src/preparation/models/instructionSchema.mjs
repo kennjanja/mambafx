@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Phase 4.8 - Category 1 instruction schema + normalized instruction model.
  *
  * This is a PREPARATION model, NOT execution authorization. It validates and
@@ -63,6 +63,7 @@ export const INSTRUCTION_FIELDS = Object.freeze([
   'created_at',
   'expires_at',
   'idempotency_key',
+  'parameters',
 ]);
 
 const ALLOWED_FIELD_SET = new Set(INSTRUCTION_FIELDS);
@@ -154,16 +155,50 @@ export function validateInstruction(raw, options = {}) {
 
   const { contract_family, contract_type, direction } = normalizedContract;
 
-  // Conditional field: barrier.
-  const barrierRequired = BARRIER_REQUIRED_TYPES.includes(contract_type);
-  const barrierForbidden = BARRIER_FORBIDDEN_TYPES.includes(contract_type);
+  // Conditional field: barrier + canonical Digit Match parameters.target_digit.
+  // Canonical DIGIT_MATCH instructions carry target_digit ONLY under
+  // parameters.target_digit and never a top-level barrier/selected_tick. A
+  // legacy top-level barrier from older prediction inputs is accepted here for
+  // compatibility and canonicalized into parameters.target_digit (never both).
+  const isDigitMatch = contract_family === CONTRACT_FAMILIES.DIGITS && contract_type === CONTRACT_TYPES.DIGIT_MATCH;
+  if (raw.parameters !== undefined && raw.parameters !== null && !isPlainObject(raw.parameters)) {
+    throw new InstructionValidationError('parameters_must_be_object');
+  }
+  const rawParameters = isPlainObject(raw.parameters) ? { ...raw.parameters } : {};
+  // Only target_digit is accepted in the canonical DIGIT_MATCH parameters.
+  for (const key of Object.keys(rawParameters)) {
+    if (key !== 'target_digit') {
+      throw new InstructionValidationError('unsupported_parameters', { parameter: key });
+    }
+  }
+  let targetDigit = null;
+  if (isDigitMatch) {
+    const hasCanonicalTarget = Object.prototype.hasOwnProperty.call(rawParameters, 'target_digit');
+    const hasTopBarrier = raw.barrier !== undefined && raw.barrier !== null;
+    if (hasCanonicalTarget && hasTopBarrier) {
+      throw new InstructionValidationError('contradictory_barrier_and_target_digit', { contract_type });
+    }
+    const digitRaw = hasCanonicalTarget ? rawParameters.target_digit : (hasTopBarrier ? raw.barrier : undefined);
+    if (digitRaw === undefined || digitRaw === null) {
+      throw new InstructionValidationError('target_digit_required', { contract_type });
+    }
+    if (typeof digitRaw !== 'number' || !Number.isInteger(digitRaw) || digitRaw < 0 || digitRaw > 9) {
+      throw new InstructionValidationError('target_digit_invalid', { value: digitRaw });
+    }
+    targetDigit = digitRaw;
+    if (raw.selected_tick !== undefined && raw.selected_tick !== null) {
+      throw new InstructionValidationError('selected_tick_not_applicable', { contract_type });
+    }
+  }
+  const barrierRequired = BARRIER_REQUIRED_TYPES.includes(contract_type) && !isDigitMatch;
+  const barrierForbidden = BARRIER_FORBIDDEN_TYPES.includes(contract_type) || isDigitMatch;
   let barrier = null;
   if (raw.barrier !== undefined && raw.barrier !== null) {
     barrier = requireInteger(raw, 'barrier');
     if (barrier < LIMITS.BARRIER_MIN || barrier > LIMITS.BARRIER_MAX) {
       throw new InstructionValidationError('barrier_out_of_range', { barrier });
     }
-    if (barrierForbidden) {
+    if (barrierForbidden && !isDigitMatch) {
       throw new InstructionValidationError('barrier_not_applicable', { contract_type });
     }
   } else if (barrierRequired) {
@@ -264,6 +299,14 @@ export function validateInstruction(raw, options = {}) {
     expires_at,
     idempotency_key,
   };
+  if (targetDigit !== null) {
+    // Canonical DIGIT_MATCH output: omit barrier/selected_tick KEYS entirely
+    // (SAT Step 2 rejects even null/empty keys for DIGIT_MATCH); the
+    // contract-defining digit lives only at parameters.target_digit.
+    delete normalized.barrier;
+    delete normalized.selected_tick;
+    normalized.parameters = { target_digit: targetDigit };
+  }
 
   const configuration_fingerprint = computeConfigurationFingerprint(normalized);
 

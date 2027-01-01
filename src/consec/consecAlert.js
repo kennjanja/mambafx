@@ -39,7 +39,10 @@ export const adviceOf = (dir) => (dir > 0 ? "sell" : "buy");
 
 if (typeof window !== "undefined" && typeof document !== "undefined") {
   const runs = {}, spoken = {}, beeped = {};
-  let ws = null, timer = null, ctx = null, soundOn = true, started = false;
+  // Phase 3: consecAlert consumes the shared PUBLIC read-only market-data
+  // service (no private WebSocket). subIds tracks one tick subscription per
+  // market so stop() can release exactly what start() created.
+  let subIds = {}, stateBound = false, ctx = null, soundOn = true, started = false;
   const $ = (id) => document.getElementById(id);
 
   const audio = () => { try { ctx = ctx || new (window.AudioContext || window.webkitAudioContext)(); if (ctx.state === "suspended") ctx.resume(); } catch (_) {} return ctx; };
@@ -108,24 +111,34 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     paint(sym);
   };
 
+  const md = () => (typeof window !== "undefined" ? window.MFXDerivMarketData : null);
+  const releaseSubs = () => {
+    const svc = md();
+    if (svc) for (const [sym, id] of Object.entries(subIds)) { try { svc.unsubscribeTicks(sym, id); } catch (_) {} }
+    subIds = {};
+  };
   const connect = () => {
-    if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
-    try { ws = new WebSocket("wss://api.derivws.com/trading/v1/options/ws/public"); } catch (_) { timer = setTimeout(connect, 3000); return; }
-    ws.onopen = () => {
+    const svc = md();
+    if (!svc) { if (started) setTimeout(connect, 3000); return; }
+    svc.ensureReady().then(() => {
+      if (!started) return;
+      if (!stateBound && svc.service && typeof svc.service.on === "function") {
+        stateBound = true;
+        svc.service.on("state", (st) => {
+          if (st === "CONNECTED") { const c = $("csConn"); if (c) c.textContent = "● live"; }
+          else if (st === "RECONNECTING" || st === "CLOSED") {
+            const c = $("csConn"); if (c) c.textContent = "reconnecting…";
+            Object.keys(runs).forEach((s) => { runs[s] = createRun(); paint(s); }); // a feed gap must not extend a run
+          }
+        });
+      }
       const c = $("csConn"); if (c) c.textContent = "● live";
-      MARKETS.forEach(([s], i) => setTimeout(() => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ ticks: s, subscribe: 1 })); }, i * 120));
-    };
-    ws.onmessage = (ev) => {
-      let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
-      if (m.msg_type === "tick" && m.tick) { try { onTick(m.tick.symbol, m.tick.quote); } catch (e) { console.warn("consec tick", e); } }
-    };
-    ws.onerror = () => {};
-    ws.onclose = () => {
-      ws = null; const c = $("csConn"); if (c) c.textContent = "reconnecting…";
-      Object.keys(runs).forEach((s) => { runs[s] = createRun(); paint(s); }); // a feed gap must not extend a run
-      if (started) timer = setTimeout(connect, 3000);
-    };
+      MARKETS.forEach(([s], i) => setTimeout(() => {
+        if (!started || subIds[s] != null) return;
+        subIds[s] = svc.subscribeTicks(s, (tick) => { try { onTick(tick.symbol, tick.quote); } catch (e) { console.warn("consec tick", e); } });
+      }, i * 120));
+    }).catch(() => { if (started) setTimeout(connect, 3000); });
   };
 
-  window.CONSEC = { start() { build(); started = true; connect(); }, stop() { started = false; clearTimeout(timer); if (ws) { try { ws.close(); } catch (_) {} } } };
+  window.CONSEC = { start() { build(); started = true; connect(); }, stop() { started = false; releaseSubs(); } };
 }

@@ -243,19 +243,26 @@ export class SatInstructionClient {
       instruction_id: instructionId,
       prediction_id: String(predictionId),
     };
-    // SAT STEP 2 DIGIT_MATCH expects parameters.target_digit and rejects a
-    // top-level barrier. Map a barrier/digit field into parameters without
-    // inventing a value.
+    // SAT STEP 2 DIGIT_MATCH requires the canonical shape:
+    // parameters.target_digit with NO top-level barrier/selected_tick.
+    // Non-canonical payloads fail closed; the client never silently repairs.
     if (family === 'DIGITS' || String(payload.contract_type || '').toUpperCase() === 'DIGIT_MATCH') {
-      const params = (payload.parameters && typeof payload.parameters === 'object') ? { ...payload.parameters } : {};
-      if (params.target_digit === undefined) {
-        const b = payload.barrier !== undefined && payload.barrier !== null ? payload.barrier : signal.barrier;
-        if (b !== undefined && b !== null) params.target_digit = b;
+      const params = (payload.parameters && typeof payload.parameters === 'object' && !Array.isArray(payload.parameters))
+        ? { ...payload.parameters } : null;
+      if (!params || !Object.prototype.hasOwnProperty.call(params, 'target_digit')) {
+        return { result: SUBMIT_RESULT.REJECTED, code: 'target_digit_required', instruction_id: instructionId };
       }
-      delete body.barrier;
-      // SAT Step 2 rejects barrier/selected_tick KEYS (even null) for DIGIT_MATCH.
-      delete body.selected_tick;
-      body.parameters = params;
+      const td = params.target_digit;
+      if (typeof td !== 'number' || !Number.isInteger(td) || td < 0 || td > 9) {
+        return { result: SUBMIT_RESULT.REJECTED, code: 'invalid_target_digit', instruction_id: instructionId };
+      }
+      if (payload.barrier !== undefined && payload.barrier !== null) {
+        return { result: SUBMIT_RESULT.REJECTED, code: 'unexpected_barrier', instruction_id: instructionId };
+      }
+      if (payload.selected_tick !== undefined && payload.selected_tick !== null) {
+        return { result: SUBMIT_RESULT.REJECTED, code: 'unexpected_selected_tick', instruction_id: instructionId };
+      }
+      body.parameters = { target_digit: td };
     }
     return this._submitPayload(body);
   }

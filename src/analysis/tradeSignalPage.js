@@ -29,7 +29,11 @@ const lifecycleRegistry = createLifecycleRegistry({ store: defaultLifecycleStore
   render();
 } });
 let lifecycleLoadError = null;   // tracked-signal storage parse problems only
-let ws = null, running = false, endpointIdx = 0, symMap = {}, scanTimer = null, marketTimer = null;
+let running = false, endpointIdx = 0, symMap = {}, scanTimer = null, marketTimer = null;
+// Phase 3: public candle/tick history comes from the shared read-only
+// market-data service (window.MFXDerivMarketData); no private WebSocket.
+const mdClient = () => (typeof window !== 'undefined' ? window.MFXDerivMarketData : null);
+let mdConnected = false, mdStateBound = false;
 let queue = [], cur = null, scanned = 0, total = 0, lastScanAt = null, reqSeq = 7100, status = 'idle';
 const pendingExpiryTicks = new Map();
 // Every signal produced is followed until its predicted window lapses, then marked correct (green tick) or wrong (red X).
@@ -86,28 +90,51 @@ const lifecycleReady = lifecycleRegistry.init()
     render();
   });
 
-function send(o) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o)); }
+// Phase 3: send a read-only request through the shared service and route the
+// response to the same handlers the old socket's onmessage used.
+function mdRequest(request, kind) {
+  const md = mdClient();
+  if (!md || !mdConnected) {
+    if (kind === 'candles' && pending.has(request.req_id)) onCandles(request.req_id, null);
+    else if (kind === 'expiry' && pendingExpiryTicks.has(request.req_id)) onExpiryTicks(request.req_id, null);
+    else if (kind === 'spot' && pending.has(request.req_id)) onCandles(request.req_id, null);
+    return;
+  }
+  md.request(request).then((r) => {
+    const m = r && r.msg;
+    if (!r || !r.ok || !m) {
+      if (pending.has(request.req_id)) onCandles(request.req_id, null);
+      if (pendingExpiryTicks.has(request.req_id)) onExpiryTicks(request.req_id, null);
+      return;
+    }
+    if (m.error) {
+      if (pending.has(request.req_id)) onCandles(request.req_id, null);
+      if (pendingExpiryTicks.has(request.req_id)) onExpiryTicks(request.req_id, null);
+      return;
+    }
+    if (m.msg_type === 'candles' && Array.isArray(m.candles) && pending.has(request.req_id)) onCandles(request.req_id, m.candles);
+    if (m.msg_type === 'history' && pending.has(request.req_id)) onCandles(request.req_id, m.history || null);
+    if (m.msg_type === 'history' && pendingExpiryTicks.has(request.req_id)) onExpiryTicks(request.req_id, m.history || null);
+  }).catch(() => {
+    if (pending.has(request.req_id)) onCandles(request.req_id, null);
+    if (pendingExpiryTicks.has(request.req_id)) onExpiryTicks(request.req_id, null);
+  });
+}
 
 function connect() {
-  const eps = typeof WS_ENDPOINTS !== 'undefined' ? WS_ENDPOINTS : [];
-  if (!eps.length) { status = 'no endpoint'; render(); return; }
-  const url = eps[endpointIdx % eps.length];
-  let opened = false;
-  try { ws = new WebSocket(url); } catch (_) { retry(); return; }
+  const md = mdClient();
+  if (!md) { status = 'shared market-data service unavailable'; render(); return; }
   status = 'connecting';
-  ws.onopen = () => { opened = true; send({ active_symbols: 'brief', req_id: 7099 }); };
-  ws.onmessage = (ev) => {
-    let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
-    if (m.msg_type === 'active_symbols' || m.req_id === 7099) { onSymbols(m); return; }
-    if (m.error) { if (pending.has(m.req_id)) onCandles(m.req_id, null); if (pendingExpiryTicks.has(m.req_id)) onExpiryTicks(m.req_id, null); return; }
-    if (m.msg_type === 'candles' && Array.isArray(m.candles) && pending.has(m.req_id)) onCandles(m.req_id, m.candles);
-    if (m.msg_type === 'history' && pending.has(m.req_id)) onCandles(m.req_id, m.history || null);
-    if (m.msg_type === 'history' && pendingExpiryTicks.has(m.req_id)) onExpiryTicks(m.req_id, m.history || null);
-  };
-  ws.onclose = () => { ws = null; if (!opened) endpointIdx++; if (running) retry(); };
-  ws.onerror = () => {};
+  md.ensureReady().then(() => {
+    mdConnected = true;
+    if (!mdStateBound && md.service && typeof md.service.on === 'function') {
+      mdStateBound = true;
+      md.service.on('state', (st) => { mdConnected = (st === 'CONNECTED'); if (st === 'CONNECTED' && running && !mdConnected) connect(); });
+    }
+    md.getActiveSymbols().then((list) => onSymbols({ active_symbols: list || [] })).catch(() => { status = 'no symbols'; render(); });
+  }).catch(() => { mdConnected = false; status = 'connecting'; if (running) retry(); });
 }
-function retry() { clearTimeout(scanTimer); scanTimer = setTimeout(() => { if (running && !ws) connect(); }, 3000); }
+function retry() { clearTimeout(scanTimer); scanTimer = setTimeout(() => { if (running && !mdConnected) connect(); }, 3000); }
 
 function onSymbols(m) {
   const list = m.active_symbols || [];
@@ -125,7 +152,7 @@ if (typeof window !== 'undefined') window.__tsScanStats = scanStats;
 let scanProfiles = null, scanMeta = null, fullPending = false;
 const closePending = new Set();
 function startScan(profiles) {
-  if (!running || !ws) return;
+  if (!running || !mdConnected) return;
   if (status === 'scanning') { if (profiles) profiles.forEach((id) => closePending.add(id)); else fullPending = true; return; }
   requestExpiredTicks();
   scanProfiles = profiles || null;
@@ -142,7 +169,7 @@ function runCloseScan() {
 const lastBucket = {};
 let closeDueAt = 0;
 function checkCandleClose(t) {
-  if (!running || !ws) return;
+  if (!running || !mdConnected) return;
   for (const profile of PROFILE_LIST) {
     const g = profile.tfs.entry.g, bucket = Math.floor(t / g);
     if (lastBucket[profile.id] == null) { lastBucket[profile.id] = bucket; continue; }
@@ -177,10 +204,10 @@ function next() {
   cur = { sym, candles: {}, tick: null, got: 0, want: scanTfs.length + 1, startedAt: Date.now() };
   for (const tf of scanTfs) {
     const id = ++reqSeq; pending.set(id, { type: 'candles', g: tf.g });
-    send({ ticks_history: symMap[sym] || sym, end: 'latest', count: tf.g === 60 ? 360 : COUNT, style: 'candles', granularity: tf.g, req_id: id });
+    mdRequest({ ticks_history: symMap[sym] || sym, end: 'latest', count: tf.g === 60 ? 360 : COUNT, style: 'candles', granularity: tf.g, req_id: id }, 'candles');
   }
   const spotId = ++reqSeq; pending.set(spotId, { type: 'spot' });
-  send({ ticks_history: symMap[sym] || sym, end: 'latest', count: 1, style: 'ticks', req_id: spotId });
+  mdRequest({ ticks_history: symMap[sym] || sym, end: 'latest', count: 1, style: 'ticks', req_id: spotId }, 'spot');
   marketTimer = setTimeout(finishMarket, MARKET_TIMEOUT_MS);
   render();
 }
@@ -254,12 +281,12 @@ function track(sym, sig, resolutionCandles) {
   try { saveTracked(); } catch (_) {}
 }
 function requestExpiredTicks() {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  if (!mdConnected) return;
   const t = nowSec();
   for (const rec of tracked) {
     if (rec.state !== 'open' || t < rec.expiresAt || (rec._tickRequestedAt && t - rec._tickRequestedAt < 30)) continue;
     const id = ++reqSeq; pendingExpiryTicks.set(id, rec.id); rec._tickRequestedAt = t;
-    send({ ticks_history: symMap[rec.symbol] || rec.symbol, start: rec.expiresAt - 30, end: rec.expiresAt, count: 1000, style: 'ticks', req_id: id });
+    mdRequest({ ticks_history: symMap[rec.symbol] || rec.symbol, start: rec.expiresAt - 30, end: rec.expiresAt, count: 1000, style: 'ticks', req_id: id }, 'expiry');
   }
 }
 function onExpiryTicks(id, history) {
@@ -319,7 +346,7 @@ function tickUi() {
   document.querySelectorAll('#tsList .ts-bar i').forEach((i) => { const r = tracked.find((x) => x.id === i.dataset.id); if (r) i.style.width = (progress(r, t) * 100).toFixed(1) + '%'; });
   document.querySelectorAll('#tsList .ts-res.run').forEach((el) => { const row = el.closest('.ts-trk'); const r = tracked.find((x) => x.id === (row.querySelector('i') || {}).dataset?.id); if (r) { const s = Math.max(0, r.expiresAt - t); el.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); } });
   // a lapsed record is resolved by the next scan (needs the candles); trigger one promptly
-  if (expired && status === 'idle' && ws) scan();
+  if (expired && status === 'idle' && mdConnected) scan();
   checkCandleClose(t);
 }
 
@@ -504,14 +531,13 @@ export function tsStart() {
   if (running) { render(); return; }
   running = true; status = 'connecting'; render();
   clearInterval(uiTimer); uiTimer = setInterval(tickUi, 1000);
-  lifecycleReady.then(() => { if (!running) return; if (!ws) connect(); else scan(); });
+  lifecycleReady.then(() => { if (!running) return; if (!mdConnected) connect(); else scan(); });
 }
 export function tsStop() {
   running = false; clearTimeout(scanTimer); clearTimeout(marketTimer); clearInterval(uiTimer);
-  if (ws) { try { ws.onclose = null; ws.close(); } catch (_) {} ws = null; }
   status = 'idle';
 }
-export function tsRescan() { if (running && ws && status !== 'scanning') scan(); else if (!running) tsStart(); }
+export function tsRescan() { if (running && mdConnected && status !== 'scanning') scan(); else if (!running) tsStart(); }
 
 /** Open Candle Charts on the market with the blue evidence highlight on. */
 export function tsOpen(sym, key, trackId = null) {

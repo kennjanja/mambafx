@@ -1,4 +1,4 @@
-﻿/**
+/**
  * STEP 2 â€” MambaFX preparation orchestrator.
  *
  * One finalized production strategy prediction -> validated -> adapted by the
@@ -72,7 +72,7 @@ const ALLOWED_PREPARATION_FIELDS = Object.freeze([
 /** The exact instruction schema accepted by PreparationManager.validateInstruction. */
 const PREPARATION_MANAGER_FIELDS = Object.freeze([
   'instruction_id', 'strategy_id', 'symbol', 'contract_family', 'contract_type',
-  'duration', 'duration_unit', 'stake', 'currency', 'account_mode',
+  'duration', 'duration_unit', 'stake', 'currency', 'account_mode', 'target_digit',
   'created_at', 'expires_at', 'idempotency_key',
 ]);
 
@@ -85,8 +85,19 @@ export function toPreparationInstruction(instruction) {
   // Conditional fields are emitted only when applicable (the validated schema
   // always carries them, as null when the contract type does not use them).
   if (instruction.direction !== undefined && instruction.direction !== null) out.direction = instruction.direction;
-  if (instruction.barrier !== undefined && instruction.barrier !== null) out.barrier = instruction.barrier;
-  if (instruction.selected_tick !== undefined && instruction.selected_tick !== null) out.selected_tick = instruction.selected_tick;
+  const family = String(instruction.contract_family || '').trim().toUpperCase();
+  const type = String(instruction.contract_type || '').trim().toUpperCase();
+  if (family === 'DIGITS' && type === 'DIGIT_MATCH') {
+    // Canonical DIGIT_MATCH: only parameters.target_digit; no top-level
+    // barrier/selected_tick is carried into PreparationManager validation.
+    const params = isPlainObject(instruction.parameters) ? instruction.parameters : null;
+    const digit = params && params.target_digit !== undefined ? params.target_digit : instruction.target_digit;
+    if (digit !== undefined && digit !== null) out.parameters = { target_digit: digit };
+  } else {
+    if (instruction.barrier !== undefined && instruction.barrier !== null) out.barrier = instruction.barrier;
+    if (instruction.selected_tick !== undefined && instruction.selected_tick !== null) out.selected_tick = instruction.selected_tick;
+    if (instruction.parameters !== undefined && instruction.parameters !== null) out.parameters = instruction.parameters;
+  }
   return out;
 }
 
@@ -106,7 +117,7 @@ const ACTIVE_STATUSES = new Set(['RECEIVED', 'VALIDATING', 'QUEUED', 'PREPARING'
 /** Material contract configuration for the fingerprint (Phase 4.8 material fields). */
 const FINGERPRINT_FIELDS = Object.freeze([
   'strategy_id', 'symbol', 'contract_family', 'contract_type', 'direction',
-  'barrier', 'selected_tick', 'duration', 'duration_unit', 'stake', 'currency', 'account_mode',
+  'barrier', 'selected_tick', 'duration', 'duration_unit', 'stake', 'currency', 'account_mode', 'target_digit',
 ]);
 
 function sha256Hex(value) {
@@ -131,14 +142,19 @@ function isValidIso(value) {
 export function canonicalConfiguration(config) {
   const src = isPlainObject(config) ? config : {};
   const out = {};
-  // SAT STEP 2 fingerprint parity: DIGIT_MATCH carries its target digit in
-  // parameters.target_digit and has NO barrier field, so barrier must not be
-  // part of the DIGITS material configuration (SAT's accepted canonicalisation
-  // omits it). UP_DOWN/HIGH_LOW keep their existing material fields.
+  // SAT STEP 2 fingerprint parity: DIGIT_MATCH carries its only contract-defining
+  // digit at parameters.target_digit. Top-level barrier is never material for
+  // DIGITS; UP_DOWN/HIGH_LOW keep their existing material fields unchanged.
   const familyForFp = String(src.contract_family || 'UP_DOWN').trim().toUpperCase();
+  const parameters = isPlainObject(src.parameters) ? src.parameters : null;
+  const targetDigit = familyForFp === 'DIGITS'
+    ? (parameters ? parameters.target_digit : undefined)
+    : undefined;
+  const topLevelTargetDigit = familyForFp === 'DIGITS' && src.target_digit !== undefined ? src.target_digit : undefined;
+  const canonicalTargetDigit = targetDigit !== undefined ? targetDigit : topLevelTargetDigit;
   for (const field of [...FINGERPRINT_FIELDS].sort()) {
     if (field === 'barrier' && familyForFp === 'DIGITS') continue;
-    let value = src[field];
+    let value = field === 'target_digit' ? canonicalTargetDigit : src[field];
     if (value === undefined || value === null || value === '') continue;
     if (typeof value === 'string') {
       value = value.trim();
@@ -279,7 +295,16 @@ export function normalizeAdaptedInstruction(adapted, options = {}) {
   }
   const removed = [];
   const normalized = {};
+  const adaptedFamily = String(adapted.contract_family || '').trim().toUpperCase();
+  const adaptedType = String(adapted.contract_type || '').trim().toUpperCase();
+  const isAdaptedDigitMatch = adaptedFamily === 'DIGITS' && adaptedType === 'DIGIT_MATCH';
   for (const [key, value] of Object.entries(adapted)) {
+    if (isAdaptedDigitMatch && key === 'barrier') {
+      // Legacy adapted instruction barrier is canonicalized below; do not copy
+      // a contradictory/redundant top-level barrier through.
+      removed.push(key);
+      continue;
+    }
     if (UNSUPPORTED_ADAPTER_FIELDS.includes(key)) {
       removed.push(key);
       continue;
@@ -294,6 +319,16 @@ export function normalizeAdaptedInstruction(adapted, options = {}) {
   }
   if (!normalized.prediction_id || !normalized.strategy_id) {
     return { ok: false, code: 'missing_provenance', errors: ['prediction_id and strategy_id are required'] };
+  }
+  if (isAdaptedDigitMatch) {
+    // Canonical DIGIT_MATCH target digit lives ONLY at parameters.target_digit.
+    const params = isPlainObject(normalized.parameters) ? { ...normalized.parameters } : {};
+    if (params.target_digit === undefined && adapted.barrier !== undefined && adapted.barrier !== null) {
+      params.target_digit = adapted.barrier;
+    }
+    normalized.parameters = params;
+    delete normalized.barrier;
+    delete normalized.selected_tick;
   }
   if (!options.skipFingerprint) {
     normalized.configuration_fingerprint = configurationFingerprint(normalized);

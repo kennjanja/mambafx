@@ -41,7 +41,11 @@ function martingaleStake(account) {
 }
 const saveCfg = () => { try { localStorage.setItem(SET, JSON.stringify(cfg)); } catch (_) {} };
 
-let armed = false, ws = null, endpointIdx = 0, symMap = {}, pollTimer = null, uiTimer = null, running = false, lastSeq = 0;
+let armed = false, endpointIdx = 0, symMap = {}, pollTimer = null, uiTimer = null, running = false, lastSeq = 0;
+// Phase 3: public candle data comes from the shared read-only market-data
+// service (window.MFXDerivMarketData). No private WebSocket is opened here.
+const mdClient = () => (typeof window !== 'undefined' ? window.MFXDerivMarketData : null);
+let mdConnected = false, mdStateBound = false;
 const seen = new Set(recs.map((r) => r.key));       // events already acted on
 const asked = new Map();                            // 'sym|g' -> boundary already requested
 const pending = new Map();                          // req_id -> { sym, g, b }
@@ -51,23 +55,18 @@ const watched = new WeakSet();
 
 const acct = () => ({ connected: !!(window.gridWs && window.gridWs.readyState === 1 && window.gridAuthed), demo: window.gridIsVirtual === true, id: window.gridLoginId, ccy: window.gridCurrency || 'USD' });
 
-// ---- data socket (public candles) ----
-function send(o) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o)); }
+// ---- data feed (public candles via shared service) ----
 function connect() {
-  const eps = typeof WS_ENDPOINTS !== 'undefined' ? WS_ENDPOINTS : [];
-  if (!eps.length) { lastErr = 'no data endpoint'; return; }
-  try { ws = new WebSocket(eps[endpointIdx % eps.length]); } catch (_) { return; }
-  let opened = false;
-  ws.onopen = () => { opened = true; send({ active_symbols: 'brief', req_id: 9099 }); };
-  ws.onmessage = (ev) => {
-    let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
-    if (m.req_id === 9099) { onSymbols(m); return; }
-    const p = pending.get(m.req_id); if (!p) return;
-    pending.delete(m.req_id);
-    if (m.msg_type === 'candles' && Array.isArray(m.candles)) onCandles(p, m.candles.map((c) => ({ epoch: +c.epoch, open: +c.open, high: +c.high, low: +c.low, close: +c.close })));
-  };
-  ws.onclose = () => { ws = null; if (!opened) endpointIdx++; };
-  ws.onerror = () => {};
+  const md = mdClient();
+  if (!md) { lastErr = 'shared market-data service unavailable'; return; }
+  md.ensureReady().then(() => {
+    mdConnected = true;
+    if (!mdStateBound && md.service && typeof md.service.on === 'function') {
+      mdStateBound = true;
+      md.service.on('state', (st) => { mdConnected = (st === 'CONNECTED'); });
+    }
+    md.getActiveSymbols().then((list) => onSymbols({ active_symbols: list || [] })).catch(() => {});
+  }).catch((e) => { mdConnected = false; lastErr = (e && e.message) || 'connect failed'; });
 }
 function onSymbols(m) {
   const list = m.active_symbols || []; symMap = {};
@@ -83,18 +82,24 @@ function onSymbols(m) {
 function pump() {
   clearTimeout(sendTimer);
   const j = queue.shift(); if (!j) { sendTimer = null; return; }
-  if (nowSec() - j.b <= FRESH_SEC - 5 && ws && ws.readyState === WebSocket.OPEN) {   // skip jobs that went stale in the queue
-    const id = ++reqSeq; pending.set(id, j);
-    send({ ticks_history: symMap[j.sym] || j.sym, end: 'latest', count: 45, style: 'candles', granularity: j.g, req_id: id });
+  const md = mdClient();
+  if (nowSec() - j.b <= FRESH_SEC - 5 && md && mdConnected) {   // skip jobs that went stale in the queue
+    md.request({ ticks_history: symMap[j.sym] || j.sym, end: 'latest', count: 45, style: 'candles', granularity: j.g })
+      .then((r) => {
+        if (!r || !r.ok || !r.msg) return;
+        if (r.msg.msg_type === 'candles' && Array.isArray(r.msg.candles)) {
+          onCandles(j, r.msg.candles.map((c) => ({ epoch: +c.epoch, open: +c.open, high: +c.high, low: +c.low, close: +c.close })));
+        }
+      }).catch(() => {});
   }
   sendTimer = setTimeout(pump, REQ_GAP_MS);
 }
 // Each (market, timeframe) is fetched once, just after its candle boundary has passed.
 function poll() {
   if (!running) return;
-  if (!ws) connect();
+  if (!mdConnected) connect();
   const t = nowSec();
-  if (ws && ws.readyState === WebSocket.OPEN && Object.keys(symMap).length) {
+  if (mdConnected && Object.keys(symMap).length) {
     for (const k of markets()) {
       for (const g of cfg.tfs) {
         const b = Math.floor(t / g) * g, id = k + '|' + g;

@@ -204,7 +204,7 @@ const __mfxHandler = async (req, res) => {
   // session-authentication gate below.
   const __mfxFeedbackRoute = (reqPath === '/api/sat/feedback') || (reqPath === '/api/sat/feedback/config');
   // Phase 4.8.4: Authentication required for protected APIs
-  if (!__mfxFeedbackRoute && (reqPath.startsWith('/api/execution/') || reqPath.startsWith('/api/phase8/') || reqPath.startsWith('/api/sat/') || reqPath === '/api/preparation' || reqPath.startsWith('/api/preparation/'))) {
+  if (!__mfxFeedbackRoute && (reqPath.startsWith('/api/execution/') || reqPath.startsWith('/api/phase8/') || reqPath.startsWith('/api/sat/') || reqPath.startsWith('/api/unified/') || reqPath.startsWith('/api/browser/') || reqPath === '/api/preparation' || reqPath.startsWith('/api/preparation/'))) {
     const __auth = global.__mfxAuth;
     // Phase 4.8.5.1 (F-1): a malformed Cookie header must never produce an
     // uncontrolled 500 or crash the handler. parseCookies() throws a typed
@@ -271,7 +271,8 @@ const __mfxHandler = async (req, res) => {
   // ── API: Super AI Trader integration proxy (Phase 13.1 + STEP 2) ───────────
   // The browser posts finalized predictions here; the MAMBAFX_API_TOKEN stays
   // server-side. The legacy field set is disabled by default.
-  if (reqPath === '/api/sat/config' || reqPath === '/api/sat/instructions' || reqPath === '/api/sat/orchestrate') {
+  if (reqPath === '/api/sat/config' || reqPath === '/api/sat/instructions' || reqPath === '/api/sat/orchestrate'
+      || reqPath === '/api/sat/account-selection-intent') {
     try { const handled = await _satProxy.handle(req, res); if (handled !== false) return; }
     catch (e) { console.error('[sat-proxy]', e.message); try { json(res, 500, { ok: false, error: 'proxy_error' }); } catch (_) {} return; }
   }
@@ -360,6 +361,240 @@ const __mfxHandler = async (req, res) => {
     return;
   }
 
+  // STEP 4 — Legacy MambaFX purchase-path retirement fence (server-side).
+  // Legacy browser/worker trading routes (OTP socket, buy, proposal) must not
+  // form an alternate execution authority. Fail closed and delegate to SAT.
+  if (reqPath === '/ws/otp' || reqPath === '/ws/buy' || reqPath === '/ws/proposal' || reqPath.startsWith('/api/legacy/buy') || reqPath.startsWith('/api/legacy/proposal') || reqPath === '/api/legacy/otp') {
+    json(res, 410, {
+      ok: false,
+      error: 'legacy_execution_retired',
+      message: 'Direct MambaFX purchase/proposal routes are retired. Predictions flow through PREPARE -> READY -> SAT.',
+      delegate_to: 'super_ai_trader',
+      execution_authority: 'super_ai_trader',
+    });
+    return;
+  }
+
+  // STEP 4 — Unified application status / lifecycle (read-only, session-gated
+  // above). Reports service health, preparation, orchestrator lifecycle and
+  // signed SAT feedback state. Never grants execution authority.
+  const __mfxUnifiedLifecycle = () => {
+    let orchestrator = { available: false, items: [] };
+    try {
+      const orch = global.__mfxOrchestrator;
+      if (orch && typeof orch.listStatuses === 'function') {
+        const items = orch.listStatuses();
+        orchestrator = {
+          available: true,
+          items: items.slice(-50).map((s) => ({
+            prediction_id: s.prediction_id || null,
+            instruction_id: s.instruction_id || null,
+            strategy_id: s.strategy_id || null,
+            preparation_id: s.preparation_id || null,
+            preparation_status: s.preparation_status || null,
+            sat_segment: s.sat_segment || null,
+            sat_result: s.sat_result || null,
+            error: s.error || null,
+            updated_at: s.updated_at || null,
+          })),
+        };
+      }
+    } catch (_) { orchestrator = { available: false, items: [], error: 'status_unavailable' }; }
+    let feedback = { configured: false, stats: null, states: [] };
+    try {
+      const fr = global.__mfxFeedbackReceiver;
+      if (fr) {
+        const st = fr.stats || {};
+        const byId = fr.correlator && fr.correlator.byInstruction ? fr.correlator.byInstruction : null;
+        const states = byId
+          ? [...byId.entries()].map(([instruction_id, rec]) => ({ instruction_id, state: (rec && rec.state) || null }))
+          : [];
+        feedback = {
+          configured: Boolean(fr.configured),
+          stats: { received: st.received || 0, accepted: st.accepted || 0, rejected: st.rejected || 0, duplicates: st.duplicates || 0 },
+          states,
+        };
+      }
+    } catch (_) { feedback = { configured: false, stats: null, states: [], error: 'feedback_unavailable' }; }
+    return { orchestrator, feedback };
+  };
+  if (req.method === 'GET' && reqPath === '/api/unified/status') {
+    const sup = global.__mfxSatSupervisor ? global.__mfxSatSupervisor.status() : { enabled: false, state: 'DISABLED', health: null, loopback: true };
+    const rd = global.__mfxExecModule && typeof global.__mfxExecModule.getExecutionReadiness === 'function'
+      ? global.__mfxExecModule.getExecutionReadiness()
+      : { readiness: 'DISABLED', reason: 'not_bootstrapped' };
+    const ps = global.__mfxPreparationState || { initialized: false, reason: 'not_bootstrapped' };
+    const lc = __mfxUnifiedLifecycle();
+    json(res, 200, {
+      ok: true,
+      application: 'mambafx-unified',
+      execution_authority: 'super_ai_trader',
+      sat_supervisor: sup,
+      preparation: {
+        initialized: ps.initialized === true,
+        reason: ps.reason || null,
+        recovery: ps.recovery || null,
+        orchestrator_available: lc.orchestrator.available,
+        tracked: lc.orchestrator.items.length,
+      },
+      execution: { readiness: rd.readiness, reason: rd.reason || null, safety: rd.safety || null },
+      feedback: { configured: lc.feedback.configured, stats: lc.feedback.stats, states: lc.feedback.states },
+      legacy_execution: { retired: true, delegate_to: 'super_ai_trader', purchase_capability: false },
+      safety: { disarmed: true, execution_authorized: false, purchase_capability: false },
+    });
+    return;
+  }
+  // STEP 6 Stage 2 — Read-only BrowserOwner observation status (status-only UI).
+  // Session-gated via /api/browser/ prefix. Read-only; never grants execution.
+  if (req.method === 'GET' && (reqPath === '/api/browser/status' || reqPath === '/api/browser/health')) {
+    let sup = global.__mfxBrowserOwnerSupervisor;
+    if (!sup) {
+      try {
+        const mod = await import('./src/integration/browserOwnerSupervisor.mjs');
+        sup = mod.createBrowserOwnerSupervisor({});
+        global.__mfxBrowserOwnerSupervisor = sup;
+      } catch (e) {
+        json(res, 200, { ok: false, application: 'mambafx-unified', browser_owner: 'unavailable', error: 'supervisor_unavailable', execution_authorized: false });
+        return;
+      }
+    }
+    const out = reqPath === '/api/browser/health'
+      ? await sup.observe('health')
+      : await sup.status();
+    json(res, 200, {
+      ok: out.ok === true,
+      application: 'mambafx-unified',
+      browser_owner: out.ok === true ? out.data : null,
+      error: out.error || null,
+      status_only: true,
+      execution_authorized: false,
+      purchase_capability: false,
+    });
+    return;
+  }
+  // STEP 6 Stage 3 - Read-only, independently-verified account-identity status.
+  // Session-gated via the /api/browser/ prefix. The Node side independently
+  // verifies the SAT-signed evidence (HMAC + schema + freshness + replay +
+  // revocation + stable observations). Never grants execution authority; this
+  // is NOT a production-readiness capability and NOT execution authorization.
+  // PKG-D (F-2/F-3): explicit, fail-closed response contract.
+  // States (none of these assert authoritative Deriv identity):
+  //   DISABLED     - identity-evidence feature flag is off (default)
+  //   UNAVAILABLE  - evidence not obtainable (SAT unreachable / no stable evidence)
+  //   INVALID      - signature/schema rejection
+  //   STALE        - expired / stale / clock-skew rejection
+  //   OBSERVATION_MATCHED / OBSERVATION_MISMATCHED - binding observation only
+  //   VERIFIED_SIGNATURE - HMAC+carrier integrity only (NOT authoritative identity)
+  //   INTERNAL_ERROR - internal verifier exception (safe constant, never stack/secret)
+  // All capability flags remain false on every state.
+  // PKG-E C1-D: dedicated READ-ONLY identity-evidence credential. Read ONLY
+  // MAMBAFX_IDENTITY_EVIDENCE_TOKEN (no fallback to SUPER_AI_TRADER_TOKEN,
+  // MAMBAFX_API_TOKEN, ACCOUNT_SELECTION_INTENT_SECRET or
+  // DERIV_IDENTITY_EVIDENCE_SECRET). A missing/empty/malformed value resolves
+  // to '' and the route fails closed (UNAVAILABLE). The value is never
+  // logged, never returned and never passed to browser-side code.
+  const __mfxResolveIdentityEvidenceToken = () => {
+    const raw = process.env.MAMBAFX_IDENTITY_EVIDENCE_TOKEN;
+    if (typeof raw !== 'string') return { token: '', reason: 'missing_token' };
+    const value = raw.trim();
+    if (!value) return { token: '', reason: 'missing_token' };
+    if (value === 'REPLACE_WITH_A_LONG_RANDOM_SECRET') return { token: '', reason: 'missing_token' };
+    if (value.length < 32) return { token: '', reason: 'malformed_token' };
+    if (!/^[A-Za-z0-9._~+\/\-]+$/.test(value)) return { token: '', reason: 'malformed_token' };
+    return { token: value, reason: null };
+  };
+  if (req.method === 'GET' && reqPath === '/api/browser/identity') {
+    const baseIdentity = () => ({
+      ok: false,
+      state: 'UNAVAILABLE',
+      application: 'mambafx-unified',
+      deriv_account_identity: 'UNAVAILABLE',
+      target_is_verified_identity: false,
+      status: 'UNAVAILABLE',
+      reason: null,
+      execution_authorized: false,
+      purchase_capability: false,
+      readiness_capability: false,
+    });
+    const disabled = { ...baseIdentity(), state: 'DISABLED', reason: 'identity_evidence_disabled' };
+    if (String(process.env.MAMBAFX_IDENTITY_EVIDENCE_ENABLED || '').trim() !== '1') {
+      // F-2: explicit disabled state. Keep HTTP 200 for backward compatibility
+      // (no existing client consumes this route) with an unambiguous `state`.
+      json(res, 200, disabled);
+      return;
+    }
+    // C1-D: missing/empty/malformed dedicated credential fails closed BEFORE any
+    // request is made. No fallback credential is ever substituted.
+    const __identityToken = __mfxResolveIdentityEvidenceToken();
+    if (!__identityToken.token) {
+      json(res, 200, { ...baseIdentity(), reason: __identityToken.reason });
+      return;
+    }
+    try {
+      const brokerMod = await import('./src/integration/accountIdentityBroker.mjs');
+      const verifierMod = await import('./src/integration/accountIdentityVerifier.mjs');
+      const dbPath = process.env.MAMBAFX_IDENTITY_EVIDENCE_DB || './data/mambafx_identity_evidence.sqlite3';
+      const store = new verifierMod.IdentityEvidenceStore(dbPath);
+      try {
+        const broker = new brokerMod.AccountIdentityBroker({
+          baseUrl: process.env.SUPER_AI_TRADER_URL || 'http://127.0.0.1:8765',
+          // C1-D: ONLY the dedicated read-only identity-evidence credential. Never
+          // SUPER_AI_TRADER_TOKEN / MAMBAFX_API_TOKEN (no fallback).
+          token: __identityToken.token,
+          secret: process.env.DERIV_IDENTITY_EVIDENCE_SECRET || '',
+          store,
+          enabled: true,
+          stableIntervalMs: Number(process.env.DERIV_IDENTITY_STABLE_INTERVAL_MS || 1000),
+        });
+        const result = await broker.establish();
+        const st = String(result.status || 'UNAVAILABLE');
+        const reason = String(result.reason || '');
+        let state = 'UNAVAILABLE';
+        if (st === 'VERIFIED') state = 'VERIFIED_SIGNATURE';
+        else if (/signature_invalid|invalid_signature|schema|malformed|unexpected_field|missing_field|invalid_payload|invalid_schema_version|invalid_provider|invalid_evidence_id|invalid_owner_id|invalid_login_id|invalid_account_mode|invalid_is_virtual|invalid_currency|invalid_expiry|invalid_session_status|invalid_provenance|invalid_revocation|conflicting_account_mode|stable_interval_not_elapsed|stable_observation_count_inflated/.test(reason)) state = 'INVALID';
+        else if (/expired|stale|clock_skew|revoked|replay|inflated|changed_between|not_independent|out_of_order/.test(reason)) state = 'STALE';
+        else if (/mismatch/.test(reason)) state = 'OBSERVATION_MISMATCHED';
+        else if (/match/.test(reason)) state = 'OBSERVATION_MATCHED';
+        json(res, 200, {
+          ...baseIdentity(),
+          ok: state === 'VERIFIED_SIGNATURE',
+          state,
+          status: st,
+          reason: result.reason || null,
+          login_id_masked: result.login_id_masked || null,
+          account_mode: result.account_mode || null,
+          is_virtual: typeof result.is_virtual === 'boolean' ? result.is_virtual : null,
+          currency: result.currency || null,
+          stable_observation_count: result.stable_observation_count || 0,
+          status_only: true,
+        });
+      } finally {
+        try { store.close(); } catch { /* best effort */ }
+      }
+    } catch (e) {
+      // F-3: distinguish internal failure from feature-disabled with a SAFE
+      // constant reason. Never expose exception internals, stack or secrets.
+      json(res, 200, { ...baseIdentity(), state: 'INTERNAL_ERROR', reason: 'verification_internal_error' });
+    }
+    return;
+  }
+  // STEP 4 — Read-only unified lifecycle feed for the single user-facing UI.
+  // Exposes prepared / READY / SAT lifecycle state and signed SAT feedback
+  // state (contract identity, monitoring, settlement). Session-gated via the
+  // /api/unified/ prefix above; never grants execution authority.
+  if (req.method === 'GET' && reqPath === '/api/unified/lifecycle') {
+    const lc = __mfxUnifiedLifecycle();
+    json(res, 200, {
+      ok: true,
+      application: 'mambafx-unified',
+      execution_authority: 'super_ai_trader',
+      safety: { disarmed: true, execution_authorized: false, purchase_capability: false },
+      orchestrator: lc.orchestrator,
+      feedback: lc.feedback,
+    });
+    return;
+  }
+
   // Phase 4.2/4.8.4: read-only execution readiness endpoint (session-gated above).
   if (req.method === 'GET' && reqPath === '/api/execution/readiness') {
     const rd = global.__mfxExecModule && typeof global.__mfxExecModule.getExecutionReadiness === 'function'
@@ -414,6 +649,7 @@ global.__mfxAppInstanceGuard = null;
 global.__mfxAuth = null;
 global.__mfxAuthRouter = null;
 global.__mfxAuthHttp = null;
+    global.__mfxSatSupervisor = null;
 global.__mfxAuthState = { initialized: false, reason: 'not_bootstrapped' };
 global.__mfxPreparationModule = null;
 global.__mfxPreparation = null;
@@ -674,7 +910,39 @@ const __mfxStartupCleanup = async (stage, err, exitCode = 1) => {
       console.warn('[execution] bootstrap failed:', (err && err.message) || err);
     }
 
-    // 10. HTTP listen — loopback only (Phase 4.8.4).
+    // 9b. STEP 4 — Supervise exactly ONE internal Super AI Trader service when
+    // explicitly enabled (SUPER_AI_TRADER_SUPERVISE=1). Disabled by default;
+    // starting SAT never enables trading. If it cannot start, MambaFX still
+    // serves the UI but reports SAT UNAVAILABLE (no fake READY).
+    try {
+      const sv = require('url').pathToFileURL(require('path').resolve(__dirname, 'src', 'integration', 'satSupervisor.mjs')).href;
+      const supMod = await import(sv);
+      const satBase = process.env.SUPER_AI_TRADER_BASE_URL || 'http://127.0.0.1:5099';
+      const satRepo = process.env.SUPER_AI_TRADER_REPO_DIR || require('path').resolve(__dirname, '..', 'super-ai-trader');
+      const supervise = process.env.SUPER_AI_TRADER_SUPERVISE === '1';
+      const supervisor = supMod.createSatSupervisor({
+        enabled: supervise,
+        satRepoDir: satRepo,
+        python: process.env.SAT_PYTHON || 'python',
+        baseUrl: satBase,
+        taskToken: process.env.MAMBAFX_API_TOKEN || process.env.SAT_API_TOKEN || '',
+        env: {
+          SUPER_AI_TRADER_HOST: new URL(satBase).hostname,
+          SUPER_AI_TRADER_PORT: new URL(satBase).port || '5099',
+        },
+      });
+      global.__mfxSatSupervisor = supervisor;
+      if (supervise) {
+        await supervisor.start();
+      }
+      const ss = supervisor.status();
+      console.log('[unified] SAT supervisor: ' + ss.state + (ss.health && ss.health.ok ? ' (health ok)' : ''));
+    } catch (err) {
+      global.__mfxSatSupervisor = { enabled: false, state: 'UNAVAILABLE', status: () => ({ enabled: false, state: 'UNAVAILABLE', health: { ok: false, error: 'supervisor_init_failed' }, last_error: String((err && err.code) || 'supervisor_init_failed'), loopback: true, execution_authorized: false, purchase_capability: false }) };
+      console.warn('[unified] SAT supervisor init failed:', (err && err.message) || err);
+    }
+
+    // 10. HTTP listen - loopback only.
     const bindHost = process.env.MAMBAFX_PROXY_HOST || '127.0.0.1';
     if (!['127.0.0.1', 'localhost', '::1'].includes(String(bindHost))) {
       console.error('[app] Refusing non-loopback bind host: ' + bindHost + ' (localhost-only architecture)');
@@ -775,6 +1043,13 @@ const __mfxShutdown = async () => {
           if (fallbackTimer && typeof fallbackTimer.unref === 'function') fallbackTimer.unref();
         });
       }
+    }));
+    // 5a. STEP 4 — Stop the supervised SAT service (bounded, idempotent).
+    results.push(await stage('sat_supervisor_stop', async () => {
+      if (global.__mfxSatSupervisor && typeof global.__mfxSatSupervisor.stop === 'function') {
+        await global.__mfxSatSupervisor.stop();
+      }
+      global.__mfxSatSupervisor = null;
     }));
     // 5-6. Await preparation scheduler + repository closure.
     results.push(await stage('preparation_close', async () => {

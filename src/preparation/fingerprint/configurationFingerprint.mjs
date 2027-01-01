@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Phase 4.8 - Category 1 deterministic configuration fingerprinting.
  *
  * Binds every configuration field that materially affects preparation into a
@@ -37,6 +37,7 @@ export const MATERIAL_FIELDS = Object.freeze([
   'stake',
   'currency',
   'account_mode',
+  'target_digit',
 ]);
 
 const CASE_INSENSITIVE_FIELDS = new Set([
@@ -92,8 +93,22 @@ export function canonicalConfiguration(config) {
   }
   const out = {};
   // Sorted keys guarantee property-order independence.
+  // Canonical Digit Match identity: the contract-defining target digit lives
+  // only at parameters.target_digit. Top-level barrier is never material for
+  // DIGITS; legacy barrier input may be normalized by the adapter beforehand.
+  const family = String(config.contract_family || '').trim().toUpperCase();
+  const parameters = config.parameters && typeof config.parameters === 'object' && !Array.isArray(config.parameters)
+    ? config.parameters
+    : null;
+  const targetDigit = family === 'DIGITS'
+    ? (parameters ? parameters.target_digit : undefined)
+    : undefined;
+  const topLevelTargetDigit = family === 'DIGITS' && config.target_digit !== undefined ? config.target_digit : undefined;
+  const canonicalTargetDigit = targetDigit !== undefined ? targetDigit : topLevelTargetDigit;
   for (const field of [...MATERIAL_FIELDS].sort()) {
-    const value = canonicalValue(field, config[field]);
+    if (field === 'barrier' && family === 'DIGITS') continue;
+    const rawValue = field === 'target_digit' ? canonicalTargetDigit : config[field];
+    const value = canonicalValue(field, rawValue);
     if (value === undefined) continue; // omitted
     out[field] = value;
   }

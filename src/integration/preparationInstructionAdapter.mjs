@@ -213,8 +213,14 @@ export function adaptStrategyPrediction(prediction, opts = {}) {
     expires_at: String(expires_at),
   };
   if (contract.direction) raw.direction = contract.direction;
-  if (barrier !== undefined) raw.barrier = barrier;
-  if (selected_tick !== undefined) raw.selected_tick = selected_tick;
+  if (contract.contract_family === CONTRACT_FAMILIES.DIGITS && contract.contract_type === CONTRACT_TYPES.DIGIT_MATCH) {
+    // Canonical DIGIT_MATCH: target digit only under parameters.target_digit,
+    // never a top-level barrier or selected_tick.
+    if (barrier !== undefined) raw.parameters = { target_digit: barrier };
+  } else {
+    if (barrier !== undefined) raw.barrier = barrier;
+    if (selected_tick !== undefined) raw.selected_tick = selected_tick;
+  }
 
   // Validate through the EXISTING schema (single source of truth).
   let normalized;

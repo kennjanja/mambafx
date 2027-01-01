@@ -3,9 +3,11 @@ import path from "node:path";
 import fs from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  EVALUATION_SYMBOLS, PUBLIC_HISTORY_URL, appendJsonLines, parseHistoryMessage,
+  EVALUATION_SYMBOLS, PUBLIC_HISTORY_URL, SHARED_SERVICE_HISTORY_SOURCE,
+  SHARED_SERVICE_LABEL, appendJsonLines, parseHistoryMessage, parseHistoryFromService,
   readJsonLines, validateDatasetRows, writeJsonAtomically,
 } from "./data.mjs";
+import { createDerivMarketDataService } from "../../market_data/derivMarketDataService.mjs";
 
 export const DEFAULT_DATA_DIR = path.join(os.homedir(), ".mambafx", "ldpe-evaluation-v2");
 const PAGE_SIZE = 1000;
@@ -13,81 +15,105 @@ const PAGE_DELAY_MS = 1000;
 const MAX_PAGE_ATTEMPTS = 8;
 const MAX_RETRY_DELAY_MS = 15000;
 
+// Phase 3 migration: LDPE no longer opens its own Deriv WebSocket. Historical
+// ticks are requested through the shared PUBLIC read-only market-data service
+// (the single centrally-owned public Deriv connection). `historyPage()` keeps
+// its exact contract: it returns the same normalized row shape produced by
+// parseHistoryMessage (symbol, epoch, string quote, decimals, source,
+// collectedAt). On any transient failure the collector still retries with
+// backoff — it just does so through the shared service.
 export class DerivHistoryClient {
-  constructor(url = PUBLIC_HISTORY_URL, timeoutMs = 30000) {
-    this.url = url;
-    this.timeoutMs = timeoutMs;
-    this.socket = null;
-    this.opening = null;
-    this.nextId = 0;
-    this.pending = new Map();
+  constructor(sharedService = null, options = {}) {
+    // Accept either a shared service instance, a factory, or nothing (in which
+    // case the process-wide shared singleton is resolved lazily).
+    this._injected = sharedService;
+    this.timeoutMs = options.timeoutMs ?? 30000;
+    this._service = null;
+    this._ownsService = false;
+    this._lastError = null;
+    this._stats = { requests: 0, failures: 0, serviceConnects: 0 };
   }
 
-  async #connect() {
-    if (this.socket?.readyState === WebSocket.OPEN) return;
-    if (this.opening) return this.opening;
-    this.opening = new Promise((resolve, reject) => {
-      const socket = new WebSocket(this.url);
-      const timer = setTimeout(() => {
-        socket.close();
-        reject(new Error("Deriv history websocket connection timed out"));
-      }, this.timeoutMs);
-      socket.onopen = () => { clearTimeout(timer); this.socket = socket; resolve(); };
-      socket.onerror = () => { clearTimeout(timer); reject(new Error("Deriv history websocket connection failed")); };
-      socket.onmessage = (event) => this.#message(String(event.data));
-      socket.onclose = () => {
-        if (this.socket === socket) this.socket = null;
-        for (const { reject: fail, timer: requestTimer } of this.pending.values()) {
-          clearTimeout(requestTimer);
-          fail(new Error("Deriv history websocket closed while a request was pending"));
-        }
-        this.pending.clear();
-      };
-    }).finally(() => { this.opening = null; });
-    return this.opening;
-  }
-
-  #message(raw) {
-    let message;
-    try { message = JSON.parse(raw); }
-    catch (error) {
-      for (const { reject, timer } of this.pending.values()) {
-        clearTimeout(timer);
-        reject(new Error(`invalid JSON from Deriv history websocket: ${error.message}`));
-      }
-      this.pending.clear();
-      return;
+  async _resolveService() {
+    if (this._service) return this._service;
+    if (this._injected && typeof this._injected.sendRequest === "function") {
+      this._service = this._injected;
+      return this._service;
     }
-    const request = this.pending.get(message.req_id);
-    if (!request) return;
-    this.pending.delete(message.req_id);
-    clearTimeout(request.timer);
-    request.resolve(raw);
+    if (typeof this._injected === "function") {
+      this._service = this._injected();
+      this._ownsService = false;
+      return this._service;
+    }
+    // Lazily created shared singleton: one shared public connection per process.
+    if (!DerivHistoryClient._shared) {
+      DerivHistoryClient._shared = createDerivMarketDataService();
+    }
+    this._service = DerivHistoryClient._shared;
+    this._stats.serviceConnects += 1;
+    return this._service;
+  }
+
+  async _ensureConnected(service) {
+    const status = service.getConnectionStatus ? service.getConnectionStatus() : null;
+    if (status && status.connected) return;
+    if (typeof service.connect === "function") await service.connect();
   }
 
   async historyPage(symbol, end) {
-    await this.#connect();
-    const reqId = ++this.nextId;
-    const raw = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(reqId);
-        reject(new Error(`${symbol}: history request timed out`));
-      }, this.timeoutMs);
-      this.pending.set(reqId, { resolve, reject, timer });
-      try {
-        this.socket.send(JSON.stringify({ ticks_history: symbol, end, count: PAGE_SIZE, style: "ticks", req_id: reqId }));
-      } catch (error) {
-        clearTimeout(timer);
-        this.pending.delete(reqId);
-        reject(new Error(`${symbol}: failed to send history request: ${error.message}`));
-      }
-    });
-    return parseHistoryMessage(raw, symbol);
+    this._stats.requests += 1;
+    let service;
+    try {
+      service = await this._resolveService();
+      await this._ensureConnected(service);
+    } catch (error) {
+      this._stats.failures += 1;
+      this._lastError = error;
+      throw new Error(`${symbol}: shared market-data connection failed: ${error.message}`);
+    }
+
+    const payload = {
+      ticks_history: symbol, end, count: PAGE_SIZE, style: "ticks",
+    };
+    let result;
+    try {
+      result = await service.sendRequest(payload);
+    } catch (error) {
+      // sendRequest throws only on a read-only violation / invalid payload.
+      this._stats.failures += 1;
+      this._lastError = error;
+      throw new Error(`${symbol}: history request rejected: ${error.message}`);
+    }
+    if (!result || !result.ok) {
+      this._stats.failures += 1;
+      const err = result && result.error;
+      const code = (err && (err.code || err.message)) || "request_failed";
+      this._lastError = new Error(`${symbol}: history request failed (${code})`);
+      throw this._lastError;
+    }
+    if (result.msg && result.msg.error) {
+      this._stats.failures += 1;
+      const msg = result.msg.error.message || "Deriv history error";
+      this._lastError = new Error(`${symbol}: ${msg}`);
+      throw this._lastError;
+    }
+    // Prefer the raw JSON text (exact trailing-zero precision), then the
+    // parsed message reconstruction — both yield the identical row shape.
+    if (result.raw) {
+      return parseHistoryMessage(result.raw, symbol);
+    }
+    return parseHistoryFromService(result, symbol);
   }
 
+  // `close()` is retained for API compatibility, but the collector no longer
+  // owns a physical connection — it must NOT close the shared service. Callers
+  // that injected their own client still work exactly as before.
   close() {
-    if (this.socket) this.socket.close();
-    this.socket = null;
+    this._service = null;
+  }
+
+  getStats() {
+    return { ...this._stats, lastError: this._lastError ? this._lastError.message : null };
   }
 }
 
@@ -169,6 +195,7 @@ export async function collectSymbol(symbol, {
         version: 1,
         symbol,
         source: PUBLIC_HISTORY_URL,
+        feedSource: SHARED_SERVICE_LABEL,
         windowDays: days,
         startedAt: new Date().toISOString(),
         lastUpdatedAt: new Date().toISOString(),
@@ -209,6 +236,7 @@ export async function collectSymbol(symbol, {
     version: 1,
     symbol,
     source: PUBLIC_HISTORY_URL,
+    feedSource: SHARED_SERVICE_LABEL,
     windowDays: days,
     lastUpdatedAt: new Date().toISOString(),
     pageCountThisRun: pages,
@@ -217,7 +245,7 @@ export async function collectSymbol(symbol, {
     totalNewTicks: (previousMetadata?.totalNewTicks || previousMetadata?.newTicksThisRun || 0) + fresh,
     totalUniqueTicks: validation.quality.accepted,
     oldestEpoch: validation.rows[0]?.epoch ?? null,
-    newestEpoch: validation.rows[validation.rows.length - 1]?.epoch ?? null,
+    newestEpoch: validation.rows.length ? validation.rows[validation.rows.length - 1].epoch : null,
     reconnects: (previousMetadata?.reconnects || 0) + reconnects,
     reconnectEvents,
     reachedRequestedWindow: validation.rows.length > 0 && validation.rows[0].epoch <= cutoff,

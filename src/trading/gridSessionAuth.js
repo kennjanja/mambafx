@@ -211,7 +211,56 @@ function gridMergeAccounts(newList){
 
 function gridSelectAccountFromPicker(){
   const sel = $("gridAcctPick");
-  if (sel && sel.value){ try { localStorage.setItem(ACCTID_KEY, sel.value); } catch(_){} }
+  if (sel && sel.value){
+    try { localStorage.setItem(ACCTID_KEY, sel.value); } catch(_){}
+    // STEP 6 B2 - emit the accepted Stage 3A ACCOUNT_SELECTION_INTENT for this
+    // genuine user account-selection event. It is an INTENT (selection +
+    // provenance), never identity proof and never a switch/purchase.
+    try { _gridEmitAccountSelectionIntent(sel.value); } catch(_){}
+  }
+}
+
+// STEP 6 B2 - account-selection INTENT emission (production path).
+// Maps the loaded account list's exact account_id / currency intent contract. SAT requires the exact literals demo|real.
+function _gridIntentModeFor(acct){
+  if (!acct) return null;
+  if (acct.is_virtual === 1 || acct.account_type === "virtual") return "demo";
+  if (acct.is_virtual === 0 || acct.account_type === "real")    return "real";
+  return null;
+}
+
+function _gridEmitAccountSelectionIntent(accountId){
+  let acct = null;
+  try {
+    const list = (typeof gridAccounts !== "undefined" && Array.isArray(gridAccounts)) ? gridAccounts : [];
+    acct = list.find(a => a && a.account_id === accountId) || null;
+  } catch(_){ acct = null; }
+  if (!acct) return;                         // no account -> no intent
+  const mode = _gridIntentModeFor(acct);
+  if (mode !== "demo" && mode !== "real") return;   // unknown mode -> no intent
+  const payload = {
+    account_id:  String(acct.account_id || ""),
+    account_type: mode,
+    currency:     String(acct.currency || ""),
+  };
+  if (!payload.account_id || !payload.currency) return;
+  // Session-authenticated same-origin relay. Never carries Deriv credentials.
+  try {
+    if (typeof mfxAuthFetch === "function") {
+      mfxAuthFetch(BACKEND_URL + "/api/sat/account-selection-intent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }).then(r => r.json().then(b => ({ ok: r.ok, http: r.status, body: b }))
+                 .catch(() => ({ ok: r.ok, http: r.status, body: null })))
+        .then(res => {
+          // Distinguish ACCEPTED-BY-SAT from a mere transmission attempt.
+          const accepted = !!(res && res.ok && res.body && res.body.ok === true);
+          try { window.__mfxLastAccountSelectionIntent = { accepted, http: res && res.http, event_id: res && res.body && res.body.event_id || null, at: Date.now() }; } catch(_){}
+        })
+        .catch(() => { try { window.__mfxLastAccountSelectionIntent = { accepted: false, at: Date.now() }; } catch(_){} });
+    }
+  } catch(_){ /* emission failure is never rendered as sync success */ }
 }
 
 // =====================================================================

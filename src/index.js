@@ -200,29 +200,16 @@ async function meAccounts(env, request) {
 }
 
 async function wsOtp(env, request) {
-  const s = await loadSession(env, request);
-  if (!s) return json(env, request, { error: "not_logged_in", message: "Not logged in" }, 401);
-  let body = null;
-  try { body = await request.json(); } catch { /* handled below */ }
-  const accountId = body && typeof body.account_id === "string" ? body.account_id : "";
-  if (!ACCOUNT_ID_RE.test(accountId)) return json(env, request, { error: "bad_request", message: "Invalid account_id" }, 400);
-  let res;
-  try {
-    res = await fetch(`${API_BASE}/trading/v1/options/accounts/${encodeURIComponent(accountId)}/otp`, {
-      method: "POST",
-      headers: derivHeaders(env, s.access_token),
-    });
-  } catch {
-    return json(env, request, { error: "upstream_unreachable", message: "Deriv is unreachable" }, 502);
-  }
-  if (res.status === 401 || res.status === 403) return json(env, request, { error: "session_expired", message: "Session expired, log in again" }, 401);
-  if (!res.ok) return json(env, request, { error: "upstream_error", message: "Could not get connection OTP" }, 502);
-  let out;
-  try { out = await res.json(); } catch { out = null; }
-  const url = out && out.data && out.data.url;
-  if (typeof url !== "string" || !url.startsWith("wss://")) return json(env, request, { error: "upstream_error", message: "Unexpected Deriv response" }, 502);
-  // The OTP URL is already authorized, so no token is returned to the browser.
-  return json(env, request, { url, token: null });
+  // STEP 4 - Legacy execution-path retirement.
+  // MambaFX must not independently obtain a trade-authorized Deriv WebSocket.
+  // DTrader execution/proposals/purchases are owned exclusively by Super AI
+  // Trader (SAT). Keep the route for compatibility but refuse to issue an OTP
+  // and delegate callers to the SAT preparation/execution pipeline.
+  return json(env, request, {
+    error: 'legacy_execution_retired',
+    message: 'Direct MambaFX trading WebSocket authorisation is retired. Route predictions through the MambaFX preparation pipeline to Super AI Trader.',
+    delegate_to: 'super_ai_trader',
+  }, 410);
 }
 
 async function logout(env, request) {

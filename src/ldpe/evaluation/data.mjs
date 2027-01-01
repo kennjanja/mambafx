@@ -3,7 +3,13 @@ import path from "node:path";
 import { extractDigit } from "../engine.js";
 
 export const EVALUATION_SYMBOLS = Object.freeze(["R_100", "1HZ10V", "1HZ25V", "1HZ50V", "1HZ75V", "1HZ100V"]);
+// Provenance label kept for compatibility with already-collected datasets.
 export const PUBLIC_HISTORY_URL = "wss://api.derivws.com/trading/v1/options/ws/public";
+// Phase 3: the LDPE collector now fetches history through the shared public
+// market-data service (src/market_data/derivMarketDataService.mjs) instead of
+// opening its own Deriv WebSocket. This label records that source in metadata.
+export const SHARED_SERVICE_HISTORY_SOURCE = "deriv-public-ticks-history";
+export const SHARED_SERVICE_LABEL = "mambafx-shared-market-data-service";
 
 function decimalsFromPip(pipSize) {
   const pip = Number(pipSize);
@@ -43,6 +49,35 @@ export function parseHistoryMessage(raw, symbol, collectedAt = new Date().toISOS
     quote: String(parseToken(priceTokens[index])),
     decimals,
     source: "deriv-public-ticks-history",
+    collectedAt,
+  }));
+}
+
+// Phase 3: the shared market-data service hands back the parsed JsonValue plus
+// the raw JSON text of the response. This builds the SAME row shape as
+// parseHistoryMessage so downstream LDPE validation/prediction logic is
+// unchanged. `raw` is optional; when absent the parsed message values are
+// stringified (precision is then whatever JSON.parse retained).
+export function parseHistoryFromService(serviceResponse, symbol, collectedAt = new Date().toISOString()) {
+  const message = serviceResponse && serviceResponse.msg;
+  if (!message) throw new Error(`${symbol}: empty history response from shared service`);
+  if (message.error) throw new Error(`${symbol}: ${message.error.message || "Deriv history error"}`);
+  const raw = serviceResponse.raw || null;
+  if (raw) {
+    try { return parseHistoryMessage(raw, symbol, collectedAt); }
+    catch (_) { /* fall through to parsed-value reconstruction */ }
+  }
+  if (!message.history || !Array.isArray(message.history.times)) return null;
+  const times = message.history.times;
+  const prices = Array.isArray(message.history.prices) ? message.history.prices : [];
+  if (prices.length !== times.length) throw new Error(`${symbol}: history array length mismatch`);
+  const decimals = decimalsFromPip(message.pip_size);
+  return times.map((epoch, index) => ({
+    symbol,
+    epoch: Number(epoch),
+    quote: String(prices[index]),
+    decimals,
+    source: SHARED_SERVICE_HISTORY_SOURCE,
     collectedAt,
   }));
 }

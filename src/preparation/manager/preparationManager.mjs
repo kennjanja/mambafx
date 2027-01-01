@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Phase 4.8 - Category 1 preparation manager.
  *
  * Orchestrates the preparation lifecycle WITHOUT any purchase capability:
@@ -104,6 +104,75 @@ function isPersistenceError(err) {
   );
 }
 
+/**
+ * PKG-C: strict identity-evidence preparation-binding evaluation.
+ *
+ * The provider must return { evidence, binding } where:
+ *   evidence: the SAT-signed identity evidence record (already verified by the
+ *             identity verifier upstream); binding: { target_account_id,
+ *             target_account_type, target_currency, owner_id,
+ *             session_generation }.
+ *
+ * A missing provider, missing evidence, or any mismatch fails closed.
+ * Returns { ok:true } only when ALL supplied binding fields match the evidence
+ * exactly under strict primitive typing. Whether a field is required is decided
+ * by which fields the provider supplies; in production the provider MUST supply
+ * target_account_id, target_account_type, target_currency, owner_id and
+ * session_generation.
+ */
+function _evaluateIdentityBinding(provider, normalized, managerOwnerId) {
+  if (typeof provider !== 'function') return { ok: false, reason: 'identity_binding_unavailable' };
+  let ctx;
+  try { ctx = provider(normalized); } catch { return { ok: false, reason: 'identity_binding_unavailable' }; }
+  if (!ctx || typeof ctx !== 'object') return { ok: false, reason: 'identity_binding_unavailable' };
+  const evidence = ctx.evidence;
+  const binding = ctx.binding;
+  if (!evidence || typeof evidence !== 'object') return { ok: false, reason: 'identity_binding_missing_evidence' };
+  if (!binding || typeof binding !== 'object') return { ok: false, reason: 'identity_binding_missing_binding' };
+
+  const requiredStrings = ['target_account_id', 'target_account_type', 'target_currency', 'owner_id'];
+  for (const k of requiredStrings) {
+    if (typeof binding[k] !== 'string' || !binding[k].trim()) {
+      return { ok: false, reason: 'identity_binding_missing:' + k };
+    }
+  }
+  if (!Number.isInteger(binding.session_generation)) {
+    return { ok: false, reason: 'identity_binding_missing:session_generation' };
+  }
+
+  const norm = (v) => String(v).trim().toUpperCase();
+  if (norm(binding.target_account_id) !== norm(evidence.login_id)) {
+    return { ok: false, reason: 'preparation_target_account_mismatch' };
+  }
+  if (norm(binding.target_account_type) !== norm(evidence.account_mode)) {
+    return { ok: false, reason: 'preparation_target_account_type_mismatch' };
+  }
+  if (norm(binding.target_currency) !== norm(evidence.currency)) {
+    return { ok: false, reason: 'preparation_target_currency_mismatch' };
+  }
+  if (norm(binding.owner_id) !== norm(evidence.owner_id)) {
+    return { ok: false, reason: 'preparation_owner_id_mismatch' };
+  }
+  if (Number(binding.session_generation) !== Number(evidence.session_generation)) {
+    return { ok: false, reason: 'preparation_session_generation_mismatch' };
+  }
+  // Evidence must be for a DEMO account (REAL prohibited) and not revoked.
+  if (norm(evidence.account_mode) !== 'DEMO' || evidence.is_virtual !== true) {
+    return { ok: false, reason: 'preparation_account_mode_not_demo' };
+  }
+  if (evidence.revocation && evidence.revocation.revoked === true) {
+    return { ok: false, reason: 'preparation_evidence_revoked' };
+  }
+  // normalized instruction account fields must agree with the evidence.
+  if (normalized && typeof normalized.account_mode === 'string' && norm(normalized.account_mode) !== norm(evidence.account_mode)) {
+    return { ok: false, reason: 'preparation_instruction_account_mode_mismatch' };
+  }
+  if (normalized && typeof normalized.currency === 'string' && norm(normalized.currency) !== norm(evidence.currency)) {
+    return { ok: false, reason: 'preparation_instruction_currency_mismatch' };
+  }
+  return { ok: true };
+}
+
 export class PreparationManager {
   /**
    * @param {object} deps
@@ -114,7 +183,8 @@ export class PreparationManager {
    * @param {number} [deps.leaseTtlMs] - durable lease TTL (default 30s)
    * @param {number} [deps.leaseRenewMs] - lease renewal interval while a verifier runs
    */
-  constructor({ repository, readinessVerifier, now, ownerId, leaseTtlMs, leaseRenewMs, dbDeadlineMs, productionMode } = {}) {
+  constructor({ repository, readinessVerifier, now, ownerId, leaseTtlMs, leaseRenewMs, dbDeadlineMs, productionMode,
+    identityBindingProvider } = {}) {
     if (!repository) throw new TypeError('PreparationManager: repository required');
     this._repository = repository;
     this._closed = false;
@@ -134,6 +204,11 @@ export class PreparationManager {
     // the built-in mock. Even so, mock EVIDENCE is rejected at result time
     // below, and in production a missing or mock verifier is UNAVAILABLE.
     this._production_mode = productionMode === true;
+    // PKG-C: production preparation-binding enforcement. In production mode a
+    // valid identity-evidence binding is REQUIRED before READY may be published.
+    // The provider returns { evidence, binding } for the current account context;
+    // absent provider in production => binding unavailable => fail closed.
+    this._identity_binding_provider = typeof identityBindingProvider === 'function' ? identityBindingProvider : null;
     this._readiness_verifier_unavailable = false;
     if (this._production_mode) {
       // Phase 4.9.4: direct construction in production mode must NOT bypass the guard.
@@ -145,7 +220,7 @@ export class PreparationManager {
     } else {
       this._verifier = readinessVerifier || createMockReadinessVerifier((normalized) => ({
         symbol: normalized.symbol, contract_family: normalized.contract_family, contract_type: normalized.contract_type,
-        direction: normalized.direction, barrier: normalized.barrier, selected_tick: normalized.selected_tick,
+        direction: normalized.direction, barrier: normalized.barrier, selected_tick: normalized.selected_tick, parameters: normalized.parameters,
         duration: normalized.duration, duration_unit: normalized.duration_unit, stake: normalized.stake,
         currency: normalized.currency, account_mode: normalized.account_mode,
       }));
@@ -764,7 +839,19 @@ export class PreparationManager {
       return await this._finalizeFailure(preparing, token, 'mock_readiness_evidence_rejected', new Error('mock_readiness_evidence_rejected'));
     }
 
-    const target = result && result.ready ? PREPARATION_STATES.READY : PREPARATION_STATES.NOT_READY;
+    // PKG-C: preparation-binding enforcement at the production decision boundary.
+    // A successful readiness verification is NOT sufficient to publish READY
+    // unless the account-identity binding is present, strictly typed and matches
+    // the target account/mode/currency/owner/session-generation. Binding success
+    // is NEVER execution authorization (all execution flags remain governed by
+    // SAT; READY is not EXECUTE). Fail closed -> NOT_READY with a reason.
+    let identityBindingFailure = null;
+    if ((this._production_mode === true || this._identity_binding_provider !== null) && result && result.ready) {
+      const evaluated = _evaluateIdentityBinding(this._identity_binding_provider, preparing.normalized_instruction, this._owner_id);
+      if (!evaluated.ok) identityBindingFailure = evaluated.reason;
+    }
+    const target = (result && result.ready && !identityBindingFailure)
+      ? PREPARATION_STATES.READY : PREPARATION_STATES.NOT_READY;
     const evidence = result
       ? {
         banner: result.banner,
@@ -777,7 +864,9 @@ export class PreparationManager {
       now: new Date(afterNow).toISOString(),
       fencing_token: token,
       readiness_evidence: evidence,
-      failure_reason: result && result.ready ? null : ((result && result.failure_reason) || 'not_ready'),
+      failure_reason: identityBindingFailure
+        ? identityBindingFailure
+        : (result && result.ready ? null : ((result && result.failure_reason) || 'not_ready')),
     });
     if (!decision.ok) {
       // Ownership lost / cancelled / expired between the check and the write:
@@ -923,7 +1012,7 @@ export class PreparationManager {
    * Mark a READY record stale (administrative invalidation, e.g. configuration
    * change). Phase 4.8.5.7 (F-C): an ADMINISTRATIVE (non-owner) operation on a
    * READY record; uses the explicit admin path (READY carries no active owner
-   * token — the lease is released on READY).",
+   * token â€” the lease is released on READY).",
    */
   markStale(preparation_id) {
     const rec = this._repository.getById(preparation_id);
@@ -1126,3 +1215,5 @@ export class PreparationManager {
 }
 
 export default PreparationManager;
+
+
