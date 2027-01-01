@@ -14,12 +14,12 @@
 
 | | SAT | MambaFX |
 |---|---|---|
-| GitHub URL | https://github.com/kennjanja/Super-AI-Trader | https://github.com/kennjanja/MambaFX |
-| Final local `main` | `725af00081fa7efa2163ff88704cfab7a971f15d` | `eb1cacb427a6d71990d49e0425776a12915bdcc8` |
-| Final `origin/main` | `725af00081fa7efa2163ff88704cfab7a971f15d` | `eb1cacb427a6d71990d49e0425776a12915bdcc8` |
+| GitHub URL | https://github.com/kennjanja/saitrader | https://github.com/kennjanja/mambafx |
+| Final local `main` (after report commit) | `2c67e8ae248b26969b256e04586d70af95d13c0d` | `a08dc47051eae327593c400fcb824d8a45a25bf8` |
+| Final `origin/main` | `2c67e8ae248b26969b256e04586d70af95d13c0d` | `a08dc47051eae327593c400fcb824d8a45a25bf8` |
 | Equal after re-fetch | YES | YES |
 | `ls-remote origin refs/heads/main` | 725af00… | eb1cacb… |
-| Push result | `151dceb..725af00 main -> main` | `bc09466..eb1cacb main -> main` |
+| Push result | `151dceb..725af00` then `725af00..2c67e8a` main -> main | `bc09466..eb1cacb` then `eb1cacb..a08dc47` main -> main |
 | Merge | fast-forward, no conflicts | fast-forward, no conflicts |
 
 ---
@@ -206,3 +206,16 @@ Conclusion: **no regression**; the 21 failures are caused solely by the running 
 ---
 
 *End of GITHUB_MAIN_INTEGRATION_REPORT.md*
+---
+
+## 9. REPORT COMMIT (follow-up)
+
+The report you are reading was committed after the main integration push:
+
+| Repo | Report commit | Message | main after commit |
+|---|---|---|---|
+| SAT | `2c67e8ae248b26969b256e04586d70af95d13c0d` | docs: GITHUB_MAIN_INTEGRATION_REPORT - SAT commit/merge/push evidence | `2c67e8aâ€¦` |
+| MFX | `a08dc47051eae327593c400fcb824d8a45a25bf8` | docs: GITHUB_MAIN_INTEGRATION_REPORT - MambaFX commit/merge/push evidence | `a08dc47â€¦` |
+
+After this commit both `main` and `origin/main` equal the values above;
+working trees are clean (tracked modified: 0).
